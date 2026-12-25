@@ -29,6 +29,20 @@ The two checks overlap only in part, so run both. `bun run lint` does not type-c
 
 The site is fully static (SvelteKit with `adapter-static`), so the contents of `build/` can be put on any static host. The demos load MapLibre's public demo tiles from `demotiles.maplibre.org` at runtime.
 
+## Deployment
+
+Every push to `main` builds the site and publishes it to <https://yutannihilation.github.io/maplibre-custom-layer-tutorial/>, through `.github/workflows/deploy.yml`. The workflow can also be started by hand from the Actions tab. It audits the dependencies and runs `bun run lint` and `bun run check` before the build, and publishes nothing if one of them fails.
+
+GitHub Pages serves the site from a folder named after the repository. The workflow passes that folder to the build as `BASE_PATH`; without it, the site is built for the root of a domain. To build it locally as it is deployed, and look at the result under that folder:
+
+```bash
+BASE_PATH=/maplibre-custom-layer-tutorial bun run build
+```
+
+```bash
+BASE_PATH=/maplibre-custom-layer-tutorial bun run preview
+```
+
 ## Where things are
 
 | Path                                      | Contents                                                                                                                      |
