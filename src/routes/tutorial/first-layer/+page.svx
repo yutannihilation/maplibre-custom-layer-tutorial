@@ -1,0 +1,107 @@
+<script lang="ts">
+	import HelloTriangleDemo from '#lib/demos/HelloTriangleDemo.svelte';
+</script>
+
+# Your first custom layer
+
+A custom layer is a plain object that you hand to `map.addLayer()`. MapLibre keeps it in the layer stack like any other layer, and when its turn comes in a frame, MapLibre calls the object's `render` function with the map's own WebGL2 context. Whatever you draw there lands in the map's canvas, above the layers below yours and below the layers above.
+
+Here is one. The red triangle is not a GeoJSON polygon: it is three vertices and two short shaders.
+
+<HelloTriangleDemo />
+
+## The interface
+
+`CustomLayerInterface` is a specification to implement, not a class to extend. MapLibre only looks for these members:
+
+| Member | Required | What it is |
+| --- | --- | --- |
+| `id` | yes | A layer id, unique in the style like any other. |
+| `type` | yes | The literal string `"custom"`. |
+| `render(gl, args)` | yes | Called once per frame to draw into the map's canvas. |
+| `onAdd(map, gl)` | no | Called once by `map.addLayer()`. The place to create GPU resources. |
+| `onRemove(map, gl)` | no | Called by `map.removeLayer()`. The place to free them. |
+| `prerender(gl, args)` | no | Called once per frame, before anything is drawn to the canvas, to render into a framebuffer of your own. |
+| `renderingMode` | no | `"2d"` (the default) or `"3d"`. Decides how the layer meets the depth buffer. |
+
+Two more members, `renderToTerrainTile` and `terrainTileRevision`, are experimental and only matter with 3D terrain. They come up in the [last chapter](/tutorial/beyond).
+
+## The whole layer
+
+This is the complete source of the layer in the demo above. The layer is made by a function so that its GPU handles live in a closure; a class with fields works just as well.
+
+```ts title="hello-triangle.ts" src=../../../lib/demos/hello-triangle.ts
+```
+
+And this is how it gets on the map:
+
+```ts
+map.on('load', () => {
+	// The second argument is the id of the layer to insert before.
+	// Without it, the layer goes on top of everything.
+	map.addLayer(createTriangleLayer(), 'countries-label');
+});
+```
+
+## Step by step
+
+### 1. `onAdd`: create what lives on the GPU
+
+`map.addLayer()` calls `onAdd(map, gl)` straight away, before it returns. `gl` is a `WebGL2RenderingContext`, the very one MapLibre draws the rest of the map with. The layer compiles its program, looks up its uniform location and fills a vertex buffer here, once. If any of that throws, your `addLayer` call throws too, but the layer is left in the style: [What you owe on the way out](/tutorial/webgl-context#what-you-owe-on-the-way-out) has the few lines that deal with it.
+
+The vertices are **mercator coordinates**: the whole world is the unit square, with `[0, 0]` at the top-left corner and `[1, 1]` at the bottom-right. `MercatorCoordinate.fromLngLat()` converts to it. [Mercator coordinates](/tutorial/mercator) has the details and the one trap in them.
+
+Keep the `map` argument if the layer will ever need to ask for a frame. This one does not.
+
+### 2. `render`: draw, every frame
+
+MapLibre calls `render(gl, args)` once per frame. `args` carries what the layer needs to know about the camera. For a flat mercator map, one field is enough:
+
+```ts
+args.defaultProjectionData.mainMatrix
+```
+
+It is the matrix that takes mercator coordinates to clip space, so `u_matrix * vec4(a_pos, 0.0, 1.0)` is the whole vertex shader. MapLibre hands it over as a `Float64Array`. WebGL uniforms take 32-bit floats, so the layer copies it into a `Float32Array` it allocated once. The reason for the 64 bits is in [Mercator coordinates](/tutorial/mercator).
+
+Three habits in this small `render` are worth keeping:
+
+- **It allocates nothing.** No arrays, no closures, no lookups by name. It can run on every refresh of the display.
+- **It outputs premultiplied alpha.** The fragment shader multiplies the colour by its alpha. MapLibre has set the blend function for that, and [the context chapter](/tutorial/webgl-context) shows what happens otherwise.
+- **It unbinds its vertex array.** Nothing breaks in this demo without it, but a vertex array that stays bound records the attribute and index-buffer bindings of whatever code runs next.
+
+Notice what it does *not* do: it never enables blending, never sets the viewport, never clears, never saves or restores state. MapLibre has done the first two before the call and cleans up after it.
+
+### 3. `onRemove`: free it
+
+`map.removeLayer('hello-triangle')` calls `onRemove(map, gl)`, and the layer deletes its program, buffer and vertex array.
+
+:::warning[onRemove is not a destructor]
+`onRemove` runs when the layer is removed with `map.removeLayer()`, and when the WebGL context is lost. It does **not** run when the whole map is removed with `map.remove()`, nor when `map.setStyle()` replaces the style without diffing. The GPU objects die with the context in the first case, but a timer, an observer or a worker that the layer started keeps running. If the layer owns such things, call `map.removeLayer()` yourself before `map.remove()`. The [last chapter](/tutorial/beyond#the-lifecycle-in-full) has the full table.
+:::
+
+## A helper used throughout
+
+Every layer on this site compiles its shaders with the same small function. Its only job beyond the WebGL boilerplate is to **throw with the compiler's message** when a shader is wrong. WebGL itself reports a broken shader by drawing nothing.
+
+```ts title="gl.ts" src=../../../lib/demos/gl.ts
+```
+
+## What a custom layer is not
+
+It helps to know what you are giving up compared with a `fill` or `symbol` layer:
+
+- **No source and no tiles.** The layer gets no data from MapLibre. Loading it, cutting it into tiles if it is large, and deciding what is on screen are all yours.
+- **No style properties.** There is no `paint` or `layout`, with two exceptions that do work: `map.setLayoutProperty(id, 'visibility', 'none')` hides the layer and `map.setLayerZoomRange(id, min, max)` limits it. While hidden or out of range, `render` is simply not called.
+- **No feature queries.** `map.queryRenderedFeatures()` returns nothing for it, and there are no `click` events on its shapes. Hit testing is yours too.
+- **Not part of the style document.** `map.getStyle()` leaves custom layers out, because a function cannot be written as JSON.
+
+In exchange you get the one thing no style property can give: any picture a GPU can draw.
+
+## What to remember
+
+- A custom layer is an object with `id`, `type: 'custom'` and `render`. `onAdd`, `onRemove` and `prerender` are optional.
+- Create GPU resources in `onAdd`, draw in `render`, free in `onRemove`.
+- Vertices are mercator coordinates in `[0, 1]`; `args.defaultProjectionData.mainMatrix` takes them to the screen on a mercator map.
+- Output premultiplied alpha.
+
+The next chapter looks at the other side of the call: what MapLibre is doing when it calls `render`, and what it has already drawn by then.

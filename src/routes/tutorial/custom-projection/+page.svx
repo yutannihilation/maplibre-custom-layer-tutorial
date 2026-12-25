@@ -1,0 +1,112 @@
+<script lang="ts">
+	import CustomCrsDemo from '#lib/demos/CustomCrsDemo.svelte';
+</script>
+
+# Custom projections
+
+"Does a custom layer work with a custom projection?" can mean two different things, and they have different answers:
+
+1. **The map itself is in another projection.** MapLibre GL JS 6 can show tiles that were cut in a national grid or a polar projection, through `addProjection`. Does a custom layer still line up? Yes, and this chapter is mostly about how.
+2. **Your data is in another projection** and the map is mercator or globe. Then there is nothing special about the map, and the work is converting your data. The [last section](#data-in-another-crs-on-an-ordinary-map) covers it.
+
+## What `addProjection` does
+
+:::caution[Experimental API]
+`addProjection`, `removeProjection` and the `CRS` type are marked experimental in 6.22.0, so they may change in a minor release. Everything here was checked against that version.
+:::
+
+`addProjection` registers a planar coordinate reference system together with a **quad tile grid** laid over it: one square tile at zoom 0, four at zoom 1, and so on. A map that selects the projection by name then takes every tile source to be cut in that grid. It does not reproject tile contents. It positions the grid on screen, and it converts longitude and latitude to and from the grid with the two functions you supply.
+
+```ts
+import { addProjection } from 'maplibre-gl';
+
+addProjection({
+	name: 'custom:equirectangular', // must contain a colon
+	projection: {
+		forward: ([lng, lat]) => [x, y],  // degrees → CRS units
+		inverse: ([x, y]) => [lng, lat]
+	},
+	tileMatrixSet: {
+		origin: [minX, maxY],  // the top-left corner of tile 0/0/0, in CRS units
+		extentAtZoom0: width   // the side of tile 0/0/0, in CRS units
+	}
+});
+
+const map = new Map({
+	container: 'map',
+	style: { version: 8, projection: { type: 'custom:equirectangular' }, sources: {}, layers: [] }
+});
+```
+
+A proj4js converter such as `proj4('EPSG:4326', 'EPSG:2193')` has exactly the shape of `projection`, which is how real grids are usually registered.
+
+What matters for a custom layer is how this is built. MapLibre does not add a new renderer per projection. A registered CRS reuses the **mercator rendering path** with a different mapping between longitude/latitude and the unit square. Internally, positions are "world coordinates": the unit square that tile 0/0/0 covers, with `y` pointing down. On a mercator map, world coordinates *are* mercator coordinates. On a registered CRS, they are:
+
+```
+worldX = (crsX - origin[0]) / extentAtZoom0
+worldY = (origin[1] - crsY) / extentAtZoom0
+```
+
+## What changes for a layer, and what does not
+
+**Unchanged:** `args.defaultProjectionData.mainMatrix` still takes a position in the unit square to clip space. `shaderData.variantName` is `"mercator"`, and the prelude's `projectTile` is the plain matrix multiplication. The read-out under the demo shows this. Every shader from the previous chapters works as it is.
+
+**Changed:** what the unit square means. `MercatorCoordinate.fromLngLat` still answers in mercator, which on this map is simply the wrong place. Positions have to come from the CRS you registered:
+
+```ts
+function toWorld(crs: CRS, lngLat: [number, number]): [number, number] {
+	const [x, y] = crs.projection.forward(lngLat);
+	const { origin, extentAtZoom0 } = crs.tileMatrixSet;
+	return [(x - origin[0]) / extentAtZoom0, (origin[1] - y) / extentAtZoom0];
+}
+```
+
+That function is the whole difference.
+
+## A map in plate carrée
+
+The demo registers an equirectangular projection, in which longitude and latitude are simply scaled to meters. It needs no library, and it is easy to tell from mercator: the parallels of its graticule are evenly spaced all the way up, where mercator's spread apart.
+
+The grey graticule and the red line are a custom layer. The red line is the great circle between London and Tokyo, sampled at 128 points. The two markers are ordinary `Marker`s, placed by MapLibre from longitude and latitude through the same registered projection. The line ends on the markers, which is the check that the layer and the map agree.
+
+<CustomCrsDemo />
+
+```ts title="custom-crs.ts" src=../../../lib/demos/custom-crs.ts
+```
+
+Things to notice in the source:
+
+- **The tile grid is a square, the world is not.** An equirectangular world is twice as wide as it is tall. `tileMatrixSet` describes a square of 360° by 360° with the world in its middle; the top and bottom quarters are simply empty.
+- **The curve is in the samples.** As on the globe, the GPU draws straight segments between projected vertices. A line that should bend in the projection needs enough vertices to bend.
+- **The map has no tile source.** MapLibre's demo tiles are cut in the mercator grid, and on this map they would land in the wrong places. A real use of a custom CRS starts from tiles published in that CRS.
+
+## Things that differ from mercator
+
+- **Meters.** On a registered CRS, a meter is `1 / extentAtZoom0` world units, everywhere, in `x`, `y` and `z`. That replaces `meterInMercatorCoordinateUnits()`. MapLibre takes CRS units to be meters wherever it converts, for altitudes and camera distance.
+- **No world copies and no globe.** A map in a registered projection draws one world and is always flat, so the variant stays `"mercator"`.
+- **Zoom levels are the grid's own.** Zoom 6 covers a different area than zoom 6 in Web Mercator. Constants tuned on a mercator map, such as "start subdividing below zoom 4", need retuning.
+- **Register first.** The projection has to be registered before a map selects it; a style that names an unknown projection falls back to mercator with a warning. Registration is global to the page, names need a colon (plain names are reserved for built-ins), and registering a name twice throws.
+- **Precision.** The origin trick from [Mercator coordinates](/tutorial/mercator#where-float32-runs-out) works unchanged, because the matrix is still linear.
+
+Third-party libraries deserve a warning. Anything that places things with `MercatorCoordinate`, or builds its own camera from the map's centre and zoom, assumes mercator and will be wrong on a registered CRS until it supports it.
+
+## Data in another CRS on an ordinary map
+
+The other reading of the question: the map is mercator or globe, and your data is in UTM, a national grid or a polar projection.
+
+The map does not help here, and it does not need to. A custom layer's contract is "positions in mercator 0..1". So convert:
+
+1. your CRS → longitude and latitude (with proj4js, for example);
+2. longitude and latitude → mercator, with `MercatorCoordinate.fromLngLat`;
+3. upload, and let `projectTile` take it from there, flat or on the globe.
+
+For vector data this is a loop over vertices, best done [in a worker](/tutorial/workers). For raster data the pixels cannot be moved one by one, so the trick is to put the image on a mesh whose vertices carry the converted positions and let the GPU stretch the texture across it. Dense enough, the mesh approximates the reprojection to a fraction of a pixel. That is the approach of [maplibre-warp](https://github.com/yutannihilation/maplibre-warp/blob/b7caf5678544fb9fcc2baedbb783919f66d2ed8f/docs/internals.md#3-warping-from-source-pixels-to-the-map), whose internals document describes how the mesh is refined.
+
+Could the projection run in the vertex shader instead, with the layer passing raw CRS coordinates and its own formula? For simple formulas, yes: nothing stops a vertex shader from computing mercator from something else before calling `projectTile`. But GLSL floats are 32-bit, and projection formulas are sensitive to precision, as MapLibre's own globe shader documents at length. Doing the conversion once on the CPU in float64 is usually simpler and more accurate.
+
+## What to remember
+
+- Custom layers work on a map in a registered projection. The matrix and the shaders are unchanged; the variant is `"mercator"`.
+- Positions must be the registered CRS's world coordinates, computed from its `forward` function and tile matrix set. `MercatorCoordinate` does not apply.
+- A meter is `1 / extentAtZoom0`.
+- Data in a foreign CRS on a mercator or globe map is a conversion problem on your side: get to mercator 0..1, then proceed as usual.

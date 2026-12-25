@@ -1,0 +1,151 @@
+<script lang="ts">
+	import ContextInfoDemo from '#lib/demos/ContextInfoDemo.svelte';
+	import StateProbeDemo from '#lib/demos/StateProbeDemo.svelte';
+	import PremultipliedDemo from '#lib/demos/PremultipliedDemo.svelte';
+</script>
+
+# The WebGL context you are handed
+
+The `gl` that arrives in `onAdd`, `prerender` and `render` is not a context made for your layer. It is the one context the whole map is drawn with. This chapter is about what that sharing means: what the context is, what state it is in when you get it, what you owe MapLibre when you give it back, and why the argument is called `gl` and not `device`.
+
+## One canvas, one context
+
+A WebGL context is the browser's handle to a GPU drawing surface plus a large piece of mutable state: which program is active, which buffers and textures are bound, how blending works, and so on. Every `gl.something()` call either changes that state or draws using it.
+
+A map has one `<canvas>`, and a canvas has one context. MapLibre creates it when the map is constructed:
+
+```ts
+// simplified from Map._setupPainter in src/ui/map.ts
+const gl = canvas.getContext('webgl2', {
+	...canvasContextAttributes, // yours, from the Map options
+	alpha: true,                // forced
+	depth: true,                // forced
+	stencil: true,              // forced
+	premultipliedAlpha: true    // forced
+});
+```
+
+Four attributes are fixed. The rest come from the map's `canvasContextAttributes` option, and two of them matter to custom layers:
+
+- `antialias` is `false` by default. MapLibre antialiases its own lines and text in shaders, so it does not need multisampling. Your triangles have hard, aliased edges unless you turn it on: `new Map({ canvasContextAttributes: { antialias: true } })`.
+- `preserveDrawingBuffer` is `false` by default, which means the canvas cannot be read after a frame was presented. Reading it *during* `render` is fine.
+
+Here are the facts for the map below, read from its context:
+
+<ContextInfoDemo />
+
+It is WebGL 2, always. MapLibre GL JS 6 dropped WebGL 1, and when WebGL 2 is unavailable the `Map` constructor throws a `GPUInitializationError`. A layer can use GLSL ES 3.00, vertex array objects, instancing, integer and float textures and uniform buffers without checking.
+
+## Sharing a state machine
+
+Since the context is shared, so is its state. If your layer enables the scissor test and leaves it on, the next thing MapLibre draws is scissored. If MapLibre leaves a texture bound to unit 3, your shader samples it when you forget to bind your own.
+
+There is a second layer to this. MapLibre does not call `gl.enable(gl.BLEND)` every time it needs blending. It keeps a **cache** of what it last set (`src/webgl/context.ts`) and skips calls that would change nothing. That is a real saving, and it means MapLibre's picture of the state is only right as long as nobody else touches the context.
+
+A custom layer is exactly somebody else. So MapLibre wraps each call to your hooks in a bracket:
+
+```ts
+// simplified from drawCustom in src/webgl/draw/draw_custom.ts
+context.setCustomLayerDefaults();  // tidy a few things up for you
+context.setColorMode(alphaBlended); // blending on, for premultiplied alpha
+context.setStencilMode(disabled);   // render() only
+context.setDepthMode(depthMode);    // render() only, depends on renderingMode
+
+implementation.render(gl, args);    // ← you
+
+context.setDirty();                 // "I no longer know anything"
+painter.setBaseState();
+context.bindFramebuffer.set(null);  // the canvas again
+```
+
+**Before** the call, MapLibre puts a handful of things into a known state. **After** it, `setDirty()` marks every cached value as unknown, so that MapLibre sets each one again the next time it needs it.
+
+## The state on entry
+
+This layer draws nothing. It reads the state it finds on entry to each hook and reports it. Change the rendering mode and the layer's position, and watch which rows move.
+
+<StateProbeDemo />
+
+```ts title="state-probe.ts" src=../../../lib/demos/state-probe.ts
+```
+
+Read the table as a contract with two halves.
+
+**What you may rely on, in `render`:**
+
+| State | Value | Set by |
+| --- | --- | --- |
+| Framebuffer | the canvas | the pass |
+| Blending | on, `blendFunc(ONE, ONE_MINUS_SRC_ALPHA)` | `setColorMode` |
+| Stencil test | off | `setStencilMode` |
+| Depth test, function, mask, range | depends on `renderingMode`, see [The depth buffer](/tutorial/depth) | `setDepthMode` |
+| Face culling | off | `setCustomLayerDefaults` |
+| Active texture unit | `TEXTURE0` | `setCustomLayerDefaults` |
+| Vertex array | none bound | `setCustomLayerDefaults` |
+| `UNPACK_ALIGNMENT`, `UNPACK_FLIP_Y_WEBGL`, `UNPACK_PREMULTIPLY_ALPHA_WEBGL` | WebGL defaults: 4, false, false | `setCustomLayerDefaults` |
+
+**What you may not rely on:** everything else. Which program is current, which buffers are bound, which textures sit on which units, the clear colour. They are whatever MapLibre last needed.
+
+In `prerender` the list is shorter, as the left column of the demo shows: blending and the `setCustomLayerDefaults` items are set, and the framebuffer, depth and stencil state are not.
+
+## What you owe on the way out
+
+Less than you might expect:
+
+**You do not have to restore what you changed.** `setDirty()` covers every value MapLibre caches: the program, the buffer, texture, framebuffer and vertex array bindings, the active texture unit, blending, depth, stencil, culling, colour mask, viewport, clear values and the three unpack parameters above. Saving them with `gl.getParameter()` and putting them back would only duplicate MapLibre's work, and `getParameter` is slow: it forces the browser to wait for the GPU process.
+
+**You do have to restore what MapLibre does not track.** MapLibre assumes that state it never touches is still at its default. Its documentation names one case, in the description of WebGL style images, which get the same treatment as custom layers: the scissor test. If you enable it, disable it again. The same logic applies to anything else outside the cached list, for example `gl.polygonOffset`, `UNPACK_ROW_LENGTH`, a buffer bound to `PIXEL_UNPACK_BUFFER`, sampler objects, or `RASTERIZER_DISCARD`. That list is an inference from the source of 6.22.0 rather than a documented promise, so the safe rule is short: *if you change a piece of state that this chapter did not list as tracked, put it back.*
+
+**Do not throw in `render`.** `drawCustom` has no `try`/`finally`. An exception in `render` skips `setDirty()` and escapes MapLibre's render loop, so the rest of that frame is lost. Keep `render` free of anything that can fail, and do the work that can fail, compiling shaders above all, in `onAdd`.
+
+**Take the layer out again if `onAdd` throws.** That exception does reach whoever called `map.addLayer()`. But MapLibre puts the layer into the style *before* it calls `onAdd`, and does not take it out when `onAdd` fails. The map then calls `render` on every frame, on a layer that has no program and no buffers, which is the very thing the paragraph above warns against. The caller has to finish the job:
+
+```ts title="add-custom-layer.ts" src=../../../lib/demos/add-custom-layer.ts
+```
+
+The inner `try` is there because `removeLayer` calls the layer's `onRemove`, and an `onRemove` that deletes what `onAdd` should have created may throw in turn. Every demo on this site adds its layer through this function.
+
+### Outside the hooks
+
+What about GL calls from a `fetch` callback or a timer, between frames? MapLibre expects that too: the first thing every frame does is call `setDirty()`, with the comment *"A custom layer may have used the context asynchronously."* So creating a texture or filling a buffer between frames does not corrupt MapLibre's cache.
+
+It is still better to keep GL work inside the hooks. There the state is known, drawing has a defined target, and work is naturally limited to frames that are actually shown. The pattern used on this site: asynchronous code stores plain data and calls `map.triggerRepaint()`; the upload happens in the next `render` or `prerender`. [Workers](/tutorial/workers) shows it in full.
+
+## Premultiplied alpha
+
+The blend function on entry is `gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)`. In words: *result = yours + what is there × (1 − your alpha)*. Your colour is added as it is, which is only right if it was already multiplied by its alpha.
+
+Both discs below have the same orange and the same alpha, fading from 1 in the middle to 0 at the edge. The left one writes `vec4(color, alpha)`, the right one `vec4(color * alpha, alpha)`.
+
+<PremultipliedDemo />
+
+The left disc is wrong in an instructive way. At its corners the alpha is 0, so nothing should be drawn, and yet the full orange is added to the map. A fully transparent pixel is `vec4(0.0)`, not "any colour with alpha 0".
+
+```ts title="premultiplied.ts" src=../../../lib/demos/premultiplied.ts
+```
+
+The same rule applies to textures. An image uploaded with `texImage2D` keeps straight alpha unless you set `gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)` before the upload, or multiply in the fragment shader. If you truly cannot produce premultiplied colours, MapLibre's documentation offers the way out: change the blend function yourself, to `gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)`. Blending is tracked state, so there is nothing to restore.
+
+## Why there is no WebGPU context
+
+The short answer is in the first table of this chapter: `canvas.getContext('webgpu')` on the map's canvas returns `null`. A canvas is bound for life to the first kind of context it was asked for, and MapLibre asked for `webgl2`. There is no second context to hand to a layer, and no way for a WebGPU device to draw into a WebGL canvas.
+
+The longer answer is that the renderer itself is WebGL 2 only, today. As of 6.22.0:
+
+- The map option `canvasContextAttributes.contextType` exists and accepts only `'webgl2'`. Its documentation says it is kept for the day WebGPU is supported.
+- The renderer's WebGL code has been gathered under `src/webgl/`, and one interface comment in `src/render/` already names a `webgpu/` sibling for it. No such folder ships.
+- The plan is public. The tracking issue [Graphics Modernization (#7640)](https://github.com/maplibre/maplibre-gl-js/issues/7640) lists a WebGPU backend as its third phase: opt-in, shipped as a separate file, with WebGL 2 staying the default. The original request is [WebGPU support (#2606)](https://github.com/maplibre/maplibre-gl-js/issues/2606).
+
+What this means for a custom layer:
+
+- **The interface is typed for WebGL 2.** `render(gl: WebGL2RenderingContext, args)`. What a map on a WebGPU backend would pass to custom layers has not been defined, so there is nothing to write against yet.
+- **Write WebGL 2 now, and keep it contained.** A layer whose GL calls live in one module, behind functions like "upload this" and "draw that", is the layer that will be cheapest to port.
+- **If you need WebGPU today**, it has to live outside the map's canvas. The usual shape is a second, transparent canvas stacked over the map and redrawn from the map's `move` event with the map's camera. It works for overlays, but the result is always on top: it cannot sit between two map layers or share the depth buffer. A WebGPU canvas can in principle also be uploaded into a WebGL texture each frame with `texImage2D`, at the cost of a copy. Neither approach is demonstrated or tested on this site.
+
+## What to remember
+
+- There is one WebGL 2 context for the whole map, and your layer borrows it.
+- On entry to `render`: canvas bound, premultiplied-alpha blending on, stencil off, depth per rendering mode, no VAO, texture unit 0, default unpack state. Assume nothing else.
+- On exit: no need to restore tracked state. Do restore the scissor test and anything else MapLibre does not track. Never throw.
+- Output premultiplied alpha.
+- WebGPU is planned as an optional backend. Until custom layers have a WebGPU contract, a layer is WebGL 2.
