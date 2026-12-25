@@ -5,10 +5,17 @@ import { mdsvex } from 'mdsvex';
 import tailwindcss from '@tailwindcss/vite';
 import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
-import { defineConfig } from 'vite';
+import { defineConfig, lazyPlugins } from 'vite-plus';
 
 export default defineConfig({
-	plugins: [
+	// The style the code was written in. `svelte` turns on formatting of .svelte files.
+	fmt: { useTabs: true, singleQuote: true, trailingComma: 'none', printWidth: 100, svelte: true },
+	lint: {
+		jsPlugins: [{ name: 'vite-plus', specifier: 'vite-plus/oxlint-plugin' }],
+		rules: { 'vite-plus/prefer-vite-plus-imports': 'error' },
+		options: { typeAware: true, typeCheck: true }
+	},
+	plugins: lazyPlugins(() => [
 		mdsvex({
 			heading_ids: true,
 			// GLSL is close enough to C for the highlighter
@@ -27,5 +34,5 @@ export default defineConfig({
 			},
 			adapter: adapter()
 		})
-	]
+	])
 });

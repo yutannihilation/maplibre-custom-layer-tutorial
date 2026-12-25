@@ -29,7 +29,10 @@
 			["canvas.getContext('webgl')", describe('webgl')],
 			["canvas.getContext('2d')", describe('2d')],
 			["'gpu' in navigator", String('gpu' in navigator)],
-			['attributes: alpha, premultipliedAlpha', `${attributes?.alpha}, ${attributes?.premultipliedAlpha}`],
+			[
+				'attributes: alpha, premultipliedAlpha',
+				`${attributes?.alpha}, ${attributes?.premultipliedAlpha}`
+			],
 			['attributes: depth, stencil', `${attributes?.depth}, ${attributes?.stencil}`],
 			['attributes: antialias', String(attributes?.antialias)],
 			['attributes: preserveDrawingBuffer', String(attributes?.preserveDrawingBuffer)],

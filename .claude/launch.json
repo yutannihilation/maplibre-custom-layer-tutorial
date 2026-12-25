@@ -4,25 +4,13 @@
 		{
 			"name": "docs",
 			"runtimeExecutable": "bun",
-			"runtimeArgs": [
-				"run",
-				"dev",
-				"--port",
-				"5183",
-				"--strictPort"
-			],
+			"runtimeArgs": ["run", "dev", "--port", "5183", "--strictPort"],
 			"port": 5183
 		},
 		{
 			"name": "docs-preview",
 			"runtimeExecutable": "bun",
-			"runtimeArgs": [
-				"run",
-				"preview",
-				"--port",
-				"4183",
-				"--strictPort"
-			],
+			"runtimeArgs": ["run", "preview", "--port", "4183", "--strictPort"],
 			"port": 4183
 		}
 	]

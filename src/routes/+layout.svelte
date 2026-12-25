@@ -25,7 +25,9 @@
 {#snippet navigation()}
 	<nav aria-label="Chapters" class="text-sm">
 		{#each parts as part (part)}
-			<p class="mt-5 mb-1.5 text-xs font-semibold tracking-wide text-slate-500 uppercase first:mt-0">
+			<p
+				class="mt-5 mb-1.5 text-xs font-semibold tracking-wide text-slate-500 uppercase first:mt-0"
+			>
 				{part}
 			</p>
 			<ol class="space-y-0.5">
