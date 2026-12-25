@@ -45,8 +45,8 @@
 	<p class="mt-5 text-lg leading-8 text-slate-700 dark:text-slate-300">
 		A custom layer lets you draw anything a GPU can draw, right inside a MapLibre GL JS map. The
 		interface is four functions. Using it well takes knowing what MapLibre is doing around those
-		four functions: when it draws a frame, what state it leaves the WebGL context in, how it turns
-		a longitude into a pixel, and what it has done to the depth buffer before you arrive.
+		four functions: when it draws a frame, what state it leaves the WebGL context in, how it turns a
+		longitude into a pixel, and what it has done to the depth buffer before you arrive.
 	</p>
 	<p class="mt-4 leading-7 text-slate-700 dark:text-slate-300">
 		This tutorial explains those things one at a time. Every chapter has a live map, and the code
@@ -63,7 +63,9 @@
 	</div>
 
 	<h2 class="mt-14 text-2xl font-bold tracking-tight">Questions it answers</h2>
-	<ul class="mt-4 divide-y divide-slate-200 border-y border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+	<ul
+		class="mt-4 divide-y divide-slate-200 border-y border-slate-200 dark:divide-slate-800 dark:border-slate-800"
+	>
 		{#each questions as { question, slug } (slug)}
 			<li>
 				<a

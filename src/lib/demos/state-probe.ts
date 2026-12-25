@@ -14,7 +14,14 @@ export function readState(gl: WebGL2RenderingContext): StateSnapshot {
 	const named = (value: number, names: string[]) =>
 		names.find((key) => gl[key as keyof WebGL2RenderingContext] === value) ?? String(value);
 	const factor = (value: number) =>
-		named(value, ['ZERO', 'ONE', 'SRC_ALPHA', 'ONE_MINUS_SRC_ALPHA', 'DST_ALPHA', 'CONSTANT_COLOR']);
+		named(value, [
+			'ZERO',
+			'ONE',
+			'SRC_ALPHA',
+			'ONE_MINUS_SRC_ALPHA',
+			'DST_ALPHA',
+			'CONSTANT_COLOR'
+		]);
 	const comparison = (value: number) =>
 		named(value, ['NEVER', 'LESS', 'EQUAL', 'LEQUAL', 'GREATER', 'NOTEQUAL', 'GEQUAL', 'ALWAYS']);
 	const range = gl.getParameter(gl.DEPTH_RANGE) as Float32Array;

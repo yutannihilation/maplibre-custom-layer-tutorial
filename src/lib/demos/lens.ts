@@ -101,7 +101,17 @@ export function createLensLayer(): LensLayer {
 			gl.bindTexture(gl.TEXTURE_2D, copy);
 			if (copySize[0] !== width || copySize[1] !== height) {
 				// (re)allocate when the map is resized
-				gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+				gl.texImage2D(
+					gl.TEXTURE_2D,
+					0,
+					gl.RGBA8,
+					width,
+					height,
+					0,
+					gl.RGBA,
+					gl.UNSIGNED_BYTE,
+					null
+				);
 				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
 				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 				copySize = [width, height];

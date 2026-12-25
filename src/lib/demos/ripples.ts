@@ -112,8 +112,7 @@ export function createRippleLayer(initial: RippleParams): RippleLayer {
 			// 2. The camera
 			matrix.set(args.defaultProjectionData.mainMatrix);
 			// One CSS pixel in mercator units is 1 / (512 * 2^zoom)
-			const radius =
-				params.sizing === 'ground' ? 0.012 : 60 / (512 * 2 ** map.getZoom());
+			const radius = params.sizing === 'ground' ? 0.012 : 60 / (512 * 2 ** map.getZoom());
 
 			gl.useProgram(program);
 			gl.uniformMatrix4fv(uniforms.u_matrix, false, matrix);

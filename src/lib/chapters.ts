@@ -49,7 +49,8 @@ export const chapters = [
 	{
 		slug: 'globe',
 		title: 'Globe projection',
-		summary: 'Letting MapLibre project for you with projectTile, and why geometry needs subdividing.',
+		summary:
+			'Letting MapLibre project for you with projectTile, and why geometry needs subdividing.',
 		part: 'Coordinates'
 	},
 	{

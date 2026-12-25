@@ -10,7 +10,16 @@
 		</title>
 		<g font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="currentColor">
 			<!-- the 3D range -->
-			<rect x="10" y="60" width="440" height="46" rx="4" fill="#0ea5e9" fill-opacity="0.25" stroke="#0ea5e9" />
+			<rect
+				x="10"
+				y="60"
+				width="440"
+				height="46"
+				rx="4"
+				fill="#0ea5e9"
+				fill-opacity="0.25"
+				stroke="#0ea5e9"
+			/>
 			<text x="230" y="80" text-anchor="middle" font-weight="600">3D layers</text>
 			<text x="230" y="97" text-anchor="middle" font-size="12">real depth from the camera</text>
 

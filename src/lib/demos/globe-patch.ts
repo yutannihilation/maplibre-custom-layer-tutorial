@@ -45,7 +45,10 @@ export function createPatchLayer(): PatchLayer {
 	const variants = new Map<string, Variant>();
 	const f32 = new Float32Array(16);
 
-	function getVariant(gl: WebGL2RenderingContext, shaderData: CustomRenderMethodInput['shaderData']) {
+	function getVariant(
+		gl: WebGL2RenderingContext,
+		shaderData: CustomRenderMethodInput['shaderData']
+	) {
 		let variant = variants.get(shaderData.variantName);
 		if (variant) return variant;
 
