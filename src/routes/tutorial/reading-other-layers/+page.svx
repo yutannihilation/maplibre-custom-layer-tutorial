@@ -1,0 +1,118 @@
+<script lang="ts">
+	import LensDemo from '#lib/demos/LensDemo.svelte';
+	import GroupOpacityDemo from '#lib/demos/GroupOpacityDemo.svelte';
+</script>
+
+# Reading other layers, and effects
+
+Can a custom layer read what the other layers draw, and add an effect to it? There is no API for it: MapLibre never hands a layer another layer's output. But a layer shares the map's context and is called at a known moment in the frame, and that is enough for most of what people want. This chapter sorts the possible from the impossible.
+
+| You want to… | Possible? | How |
+| --- | --- | --- |
+| Post-process the pixels of the layers **below** yours | yes | copy the canvas inside `render` |
+| Post-process the **whole map** | yes | the same, with the layer on top |
+| Apply an effect to **your own** drawing as a whole | yes | `prerender` into a texture, composite in `render` |
+| Use another layer's **features** (geometry, properties) | yes, as data | `queryRenderedFeatures`, `querySourceFeatures`, or share the source data |
+| Read **one specific** layer's pixels, isolated from the rest | no | the canvas only ever holds the composite |
+| Change how a built-in layer shades its pixels | no | there are no hooks into MapLibre's shaders |
+| Read the depth other layers wrote | not in practice | see the end of this chapter |
+
+## Reading the pixels below
+
+In `render`, the bound framebuffer is the canvas, and the canvas holds everything drawn so far in this frame. WebGL cannot sample a framebuffer it is drawing into, but it can **copy** it into a texture with one call:
+
+```ts
+gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+```
+
+After that, the layer has the map-so-far as a texture and can draw it back through any fragment shader. Move the pointer over the map.
+
+<LensDemo />
+
+```ts title="lens.ts" src=../../../lib/demos/lens.ts
+```
+
+The steps in `render`:
+
+1. Bind a texture of the drawing buffer's size, allocating it on first use and when the map is resized.
+2. `copyTexSubImage2D` copies from the bound framebuffer, the canvas, into it.
+3. Draw one screen-covering triangle. The fragment shader fetches the copy at its own pixel (`gl_FragCoord`), or at its neighbours for the edge and pixelate effects, and writes the result with alpha 1 so that it replaces what is there.
+
+The pointer is a new kind of input for this tutorial: one MapLibre knows nothing about. The component listens to the map's `mousemove` and calls the layer's `setCenter`, which stores the point and requests a frame, as every setter since [Repainting](/tutorial/repaint) has.
+
+### What exactly is in the copy
+
+Switch the demo's layer position to "below the labels". The country names now sit on top of the lens, crisp and unaffected: they are drawn after it and were not on the canvas when the copy was made.
+
+The precise contents were established in [Anatomy of a frame](/tutorial/frame#what-is-on-the-canvas-when-render-runs): **the layers below, plus the opaque fills and backgrounds of the layers above**, unless a 3D layer below, a shader-blended layer below or 3D terrain has switched the opaque pass off. For an effect over the whole map, put the layer on top and the distinction disappears.
+
+Some properties of the copy:
+
+- **It is premultiplied RGBA.** Where the map is opaque, alpha is 1 and you can ignore this. Where the style has no background, the canvas is transparent there.
+- **It is upside down relative to the DOM.** Framebuffer rows run bottom to top. The lens converts the pointer's `y` accordingly.
+- **It is in device pixels.** Its size is `gl.drawingBufferWidth` by `gl.drawingBufferHeight`, not the CSS size.
+- **It works on an antialiased canvas.** Copying from a multisampled default framebuffer resolves it. Checked on 6.22.0 with `antialias: true`: four samples, no GL error, correct pixels.
+
+### What it costs
+
+A full-screen copy per frame, plus a full-screen draw. On a laptop this is nothing; on a phone with a 3× screen it is noticeable. Three ways to pay less: copy only the rectangle you need (the arguments of `copyTexSubImage2D` allow it), skip the work when the effect is off, and never leave an effect layer requesting frames continuously.
+
+MapLibre itself uses this technique. The style properties `fill-layer-blend` and `line-layer-blend` need the backdrop to blend against, and `src/render/painter.ts` keeps a texture copy of it for the same reason: a blend mode cannot sample the framebuffer it draws into.
+
+:::tip[Maybe you do not need a layer]
+Before writing a post-processing layer, check whether the style already has the effect. MapLibre GL JS 6 has `fill-layer-opacity`, `line-layer-opacity`, `fill-layer-blend`, `line-layer-blend` and `raster-layer-blend`. And for an effect on the entire map that is a plain colour operation, such as grayscale, a CSS `filter` on the map's canvas costs no code at all.
+:::
+
+## Effects on your own drawing
+
+The other half of "effects" is post-processing what the layer itself draws. This is what `prerender` is for: draw into a texture first, then put the texture on the canvas in `render` through whatever shader you like.
+
+The classic case is **group opacity**. Three overlapping discs at 50 % opacity look like stained glass if each is blended on its own, because the overlaps are blended twice. To fade them as one shape, draw them opaque into a texture, then fade the texture.
+
+<GroupOpacityDemo />
+
+```ts title="group-opacity.ts" src=../../../lib/demos/group-opacity.ts
+```
+
+The parts that are particular to `prerender`:
+
+- **Bind your own framebuffer first.** As the [frame chapter](/tutorial/frame#the-offscreen-pass) said, nothing is bound for you.
+- **Set the state you depend on.** Only blending is set up on entry. The layer sets the viewport, disables the depth and stencil tests, and clears its texture.
+- **Do not clean up.** MapLibre rebinds the canvas and resets the viewport itself after the pass.
+- **The texture is premultiplied**, because the discs were drawn that way onto a transparent clear colour. Fading it is a multiplication of all four channels.
+
+The same skeleton carries most effects: a blur or glow (draw the shape, then sample its texture with a blur kernel), outlines (compare neighbouring alpha values), a colour ramp applied after accumulation (how MapLibre's heatmap works), or a private depth buffer for a 2D layer (add a depth renderbuffer to the framebuffer, as the [depth chapter](/tutorial/depth#things-the-modes-do-not-solve) suggested).
+
+`prerender` and the canvas copy combine, too. An effect that needs both the map below and several passes of its own can copy in `render`, do its intermediate passes in framebuffers right there, and bind the canvas again for the final draw (`gl.bindFramebuffer(gl.FRAMEBUFFER, null)` and the viewport back to the drawing buffer size).
+
+## Reading the data instead of the pixels
+
+Often the wish to "read another layer" is really a wish for its features: draw something along the roads, put particles inside the forests, highlight what the pointer is on. For that, pixels are the wrong raw material and MapLibre's query API is the right one:
+
+```ts
+// what is drawn in the viewport, after styling and filtering
+const visible = map.queryRenderedFeatures({ layers: ['roads'] });
+
+// what the source holds for the loaded tiles, drawn or not
+const all = map.querySourceFeatures('openmaptiles', { sourceLayer: 'transportation' });
+```
+
+Both return GeoJSON features in longitude and latitude. A custom layer can turn them into vertex buffers with `MercatorCoordinate.fromLngLat` and draw whatever it likes. Bear in mind that the features are cut at tile borders and simplified for their zoom level, that the result changes as tiles load (listen to `sourcedata` or `idle` and rebuild), and that building buffers from thousands of features belongs [in a worker](/tutorial/workers).
+
+If the data is yours to begin with, skip the query: load the GeoJSON once and give it both to a MapLibre source and to your layer.
+
+## What stays out of reach
+
+**One layer's pixels in isolation.** The canvas holds the composite, and there is no per-layer texture to ask for. The workaround, when you control the style, is ordering: put your effect layer directly above the layers it should affect and below the rest.
+
+**MapLibre's internals.** In JavaScript nothing is truly private: `map.painter` and `map.style` are reachable, and with them tile buffers and textures. They are internal, undocumented, and reorganised between minor versions. Version 6 removed `map.transform` altogether. Code that reaches in there breaks on upgrade.
+
+**The depth buffer.** The canvas's depth cannot be bound as a texture. Copying it out with `gl.blitFramebuffer` requires a framebuffer with a matching depth format and sample count, which a layer cannot know portably. And outside the 3D range, the values are layer indices rather than distances, as the [depth chapter](/tutorial/depth#how-maplibre-uses-depth) explained. This tutorial does not attempt it.
+
+## What to remember
+
+- No API gives a layer another layer's output, but in `render` the canvas holds the frame so far, and `copyTexSubImage2D` turns it into a texture.
+- The copy contains the layers below and the opaque parts of the layers above. Layer order is your selection tool.
+- For effects on your own content, draw into a framebuffer in `prerender` and composite in `render`.
+- For features rather than pixels, use `queryRenderedFeatures` and `querySourceFeatures`.
+- Check the style specification's layer-opacity and layer-blend properties first.

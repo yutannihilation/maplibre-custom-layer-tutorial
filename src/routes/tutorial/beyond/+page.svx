@@ -1,0 +1,140 @@
+<script lang="ts">
+	import GlIconDemo from '#lib/demos/GlIconDemo.svelte';
+</script>
+
+# Beyond `render()`
+
+This last chapter collects what did not fit the line of the others: a second way to draw with WebGL inside a map, the hooks for 3D terrain, what happens to a layer when things around it are torn down, and a checklist to keep.
+
+## WebGL style images
+
+A custom layer is not the only place where MapLibre hands you its context. Since version 6, a **style image** can render itself with WebGL.
+
+Style images are the icons and patterns a style refers to by name. `map.addImage()` normally takes pixels. It also takes an object that implements `StyleImageInterface`, whose `data` may be a `renderWithWebGL` callback instead of a pixel array. MapLibre calls it with the icon atlas texture and the rectangle inside it that belongs to the image, and the callback draws the icon there.
+
+<GlIconDemo />
+
+```ts title="gl-icon.ts" src=../../../lib/demos/gl-icon.ts
+```
+
+```ts
+map.addImage('pulse', createPulsingIcon(map), { pixelRatio: 2 });
+map.addLayer({
+	id: 'cities',
+	type: 'symbol',
+	source: 'cities',
+	layout: { 'icon-image': 'pulse', 'icon-allow-overlap': true }
+});
+```
+
+What makes this different from a custom layer is the division of labour. You paint 64 × 64 pixels. **MapLibre does everything else**: it places the icon at every feature of the source, handles collisions with labels, rotates and tilts it with the map, wraps it around the globe, follows the terrain. None of the coordinate chapters apply.
+
+The contract is the one from [The WebGL context](/tutorial/webgl-context), which is why it fits here:
+
+- The context arrives with **less** set up than in a layer's `render`. The tidy-up half is the same: no vertex array bound, face culling off, texture unit 0, default unpack state. But no framebuffer is bound for you, and blending, depth and stencil are whatever MapLibre last used. That is why the demo binds its own framebuffer and disables blending before it draws.
+- MapLibre restores its own state afterwards. The scissor test is the documented exception: leave it disabled.
+- Output premultiplied alpha.
+- **Stay inside your rectangle.** The atlas is shared with every other icon. Setting the viewport to the slot, as the demo does, confines the draw.
+- The image's `render()` method plays the role of [repainting](/tutorial/repaint): return `true` when the image changed, and call `map.triggerRepaint()` to get another frame. The same battery arithmetic applies.
+- The image's `onRemove` is also called when the context is lost, so the lazy creation in `renderWithWebGL` must be repeatable.
+
+Choose a style image when the thing you draw is small, repeated and attached to features: animated markers, status indicators, generated patterns. Choose a custom layer when you draw geometry of your own.
+
+MapLibre's example [Animate an icon on the GPU](https://maplibre.org/maplibre-gl-js/docs/examples/animate-an-icon-on-the-gpu/) is the minimal version of this.
+
+## Terrain hooks
+
+With 3D terrain enabled, flat layers are drawn into textures and draped over the elevation mesh, as [Anatomy of a frame](/tutorial/frame#with-3d-terrain) mentioned. A custom layer's `render` draws over the finished terrain, so content meant to lie on the ground floats at sea level. MapLibre GL JS 6 added three experimental members for this:
+
+| Member | Purpose |
+| --- | --- |
+| `renderToTerrainTile(gl, { tileID, width, height })` | Called instead of `render` while terrain is on, once per terrain tile. Clip space (−1, −1) is the tile's south-west corner and (1, 1) its north-east. What you draw is draped with the fill, line and raster layers around yours. |
+| `terrainTileRevision` | A number on the layer. Change it, then call `triggerRepaint()`, to tell MapLibre that the draped tiles are out of date. |
+| `args.renderTerrainHeightMap(target)` | Present in `prerender` only. Draws the terrain's elevation into a texture of yours, so that a vertex shader can lift many objects onto the ground. |
+
+They are marked experimental and are not demonstrated on this site. MapLibre's example [Add custom layers that follow the terrain](https://maplibre.org/maplibre-gl-js/docs/examples/add-custom-layers-that-follow-the-terrain/) uses the first and the third.
+
+## The lifecycle in full
+
+The first chapter said that `onRemove` is not a destructor. Here is the complete picture, measured on MapLibre GL JS 6.22.0 with a layer that logs its hooks:
+
+| Event | `onRemove` called? | Layer afterwards |
+| --- | --- | --- |
+| `map.removeLayer(id)` | yes | gone |
+| `map.setStyle(style)`, diffing (the default) | no | **still there**: the diff leaves custom layers alone |
+| `map.setStyle(style, { diff: false })` | **no** | gone |
+| `map.remove()` | **no** | gone, with the map |
+| WebGL context lost | yes, with a lost context | gone, and **not** restored with the style |
+
+Three practical consequences:
+
+**Clean up non-GL resources yourself.** When the map is removed, the context goes with it and takes every buffer and texture along. But a `setTimeout`, an `IntersectionObserver`, a worker or a listener on `window` knows nothing of that. The component that owns the map on this site does this before removing it:
+
+```ts
+for (const id of map.getLayersOrder()) {
+	if (map.getLayer(id)?.type === 'custom') map.removeLayer(id);
+}
+map.remove();
+```
+
+**Re-add layers after a wholesale style change.** After `setStyle` with `diff: false`, wait for `style.load` and add your layers again. With the default diffing, they survive.
+
+**Handle context loss.** Browsers take WebGL contexts away: under memory pressure, when a GPU driver restarts, when too many contexts are open. MapLibre then logs a warning that custom layers cannot be restored and destroys its style, which calls your `onRemove` with a context on which every call is a silent no-op. When the context returns, MapLibre rebuilds the style from a snapshot. A custom layer cannot be serialised, so yours is not in it. Bring it back yourself, **after the rebuilt style has loaded**:
+
+```ts
+map.on('webglcontextrestored', () => {
+	// The style is still loading when this event fires
+	map.once('style.load', () => {
+		map.addLayer(createMyLayer()); // a fresh instance: every old GPU handle is dead
+	});
+});
+```
+
+The wait matters. Measured on 6.22.0, calling `map.addLayer()` directly in the `webglcontextrestored` listener throws *"Style is not done loading."*, and with the `style.load` wait the layer comes back. To test your own handling, `gl.getExtension('WEBGL_lose_context')` has `loseContext()` and `restoreContext()`.
+
+MapLibre fires the same two events when it restarts its worker pool, so the listener runs then as well. That case differs in one way: the context was never lost. The old layer is dropped without `onRemove`, as in the `diff: false` row of the table, and its GPU objects are still alive. A layer that has to survive worker restarts cleanly should release its resources in a `webglcontextlost` listener too.
+
+## A checklist
+
+**Setup**
+
+- Create programs, buffers and textures in `onAdd`. Throw there if a shader fails to compile.
+- Free them in `onRemove`, along with timers, observers, listeners and workers.
+- Remove custom layers by hand before `map.remove()`. After `webglcontextrestored`, wait for `style.load` and add them again.
+
+**Drawing**
+
+- Call `gl.*` inside `onAdd`, `prerender` and `render`. Elsewhere, store data and call `triggerRepaint()`.
+- Assume only the documented state on entry. Do not read state back.
+- Restore the scissor test and anything else MapLibre does not track. Never throw from `render`.
+- Output premultiplied alpha.
+- Allocate nothing per frame; look up uniform locations once.
+
+**Coordinates**
+
+- Positions are mercator 0..1, `y` down, from `MercatorCoordinate.fromLngLat`. On a registered CRS, compute world coordinates from the CRS instead.
+- Use the prelude and `projectTile` so that the layer works on the globe. Cache programs by `variantName` and upload every projection uniform each frame.
+- Subdivide geometry that spans more than a few degrees.
+- Above zoom 15, upload offsets from an origin and fold the origin into `mainMatrix` in float64.
+
+**Depth**
+
+- `renderingMode: '3d'` for geometry that must be hidden by, and hide, buildings and other 3D layers. Otherwise leave it at `'2d'`.
+- Never clear or reconfigure the depth buffer on the canvas. Leave the stencil buffer alone.
+
+**Frames**
+
+- Request a frame when the picture changed, from the code that changed it.
+- Animate from the clock, and stop requesting frames when the animation ends or the map is not visible.
+
+**Heavy work**
+
+- Compute in a worker, transfer typed arrays, upload in `render` within a per-frame budget.
+
+## Further reading
+
+- [`CustomLayerInterface`](https://maplibre.org/maplibre-gl-js/docs/API/interfaces/CustomLayerInterface/) and [`CustomRenderMethodInput`](https://maplibre.org/maplibre-gl-js/docs/API/type-aliases/CustomRenderMethodInput/) in the API reference.
+- MapLibre's examples: [Add a custom style layer](https://maplibre.org/maplibre-gl-js/docs/examples/add-a-custom-style-layer/), [Add a simple custom layer on a globe](https://maplibre.org/maplibre-gl-js/docs/examples/add-a-simple-custom-layer-on-a-globe/), [Add a custom layer with tiles to a globe](https://maplibre.org/maplibre-gl-js/docs/examples/add-a-custom-layer-with-tiles-to-a-globe/).
+- The source files this tutorial leans on, all in [maplibre-gl-js](https://github.com/maplibre/maplibre-gl-js/tree/v6.22.0): `src/ui/map.ts` for the render loop, `src/render/painter.ts` for the passes, `src/webgl/draw/draw_custom.ts` for the bracket around your hooks, `src/webgl/context.ts` for the state cache, `src/render/frame_render_context.ts` for depth, and `src/shaders/glsl/_projection_globe.vertex.glsl` for `projectTile`.
+- The developer guides in the same repository, especially `developer-guides/globe.md`, and the user guide on [custom coordinate reference systems](https://maplibre.org/maplibre-gl-js/docs/guides/custom-crs/).
+- [maplibre-warp's internals](https://github.com/yutannihilation/maplibre-warp/blob/b7caf5678544fb9fcc2baedbb783919f66d2ed8f/docs/internals.md), a real custom layer that loads tiles, uploads within a budget in `prerender`, keeps float32 precise across tile seams and runs on the globe.

@@ -1,0 +1,102 @@
+<script lang="ts">
+	import RipplesDemo from '#lib/demos/RipplesDemo.svelte';
+</script>
+
+# Uniforms and time
+
+A shader knows nothing about the world outside it. Everything that varies from frame to frame, and is the same for every vertex and pixel of a draw call, gets in through uniforms. This chapter builds an animated layer and sorts its uniforms by where their values come from, because each source has its own pitfall.
+
+<RipplesDemo />
+
+Every control changes a uniform, and none of them touches the vertex data.
+
+```ts title="ripples.ts" src=../../../lib/demos/ripples.ts
+```
+
+## Four sources of a value
+
+| Uniform | Comes from | Changes |
+| --- | --- | --- |
+| `u_matrix` | MapLibre, through `args` | whenever the camera moves |
+| `u_radius` | the map's state, through `map.getZoom()` | with the zoom, in "fixed on screen" mode |
+| `u_phase` | the clock | every frame, while animating |
+| `u_rings`, `u_color` | your own parameters | when the user moves a control |
+
+### From MapLibre: `args`
+
+The second argument of `render` and `prerender` is the same object, a `CustomRenderMethodInput`. Its fields in 6.22.0:
+
+| Field | What it is |
+| --- | --- |
+| `defaultProjectionData` | The uniform values for MapLibre's projection, most importantly `mainMatrix`. |
+| `shaderData` | GLSL to prepend to a vertex shader so that it projects as MapLibre does. See [Globe projection](/tutorial/globe). |
+| `getProjectionData(params)` | The same data for one tile, for layers that draw tile by tile. |
+| `modelViewProjectionMatrix`, `projectionMatrix` | The camera's matrices in MapLibre's internal world-pixel space. |
+| `nearZ`, `farZ`, `fov` | The camera's clipping distances and vertical field of view (in radians). |
+| `renderTerrainHeightMap` | Experimental, and only present in `prerender` while terrain is on. |
+
+For almost every layer the first two are all that is needed. The matrices arrive as `Float64Array`, so they are copied into a `Float32Array` before `gl.uniformMatrix4fv`. TypeScript insists on this, rightly.
+
+### From the map: anything it can tell you
+
+`onAdd` receives the map, and `render` may ask it anything: `getZoom()`, `getBearing()`, `getPitch()`, `getCenter()`. The demo's second sizing mode uses the zoom to keep the ripples a constant size on screen. A CSS pixel at zoom *z* is `1 / (512 × 2^z)` mercator units wide, so 60 pixels is:
+
+```ts
+const radius = 60 / (512 * 2 ** map.getZoom());
+```
+
+When you need *device* pixels, for instance to compare with `gl_FragCoord`, the ratio is `gl.drawingBufferWidth / map.getCanvas().clientWidth`. Do not use `devicePixelRatio`: MapLibre may use a different ratio, for example when the canvas would exceed the GPU's size limit.
+
+### From the clock
+
+`render` is not given a timestamp. Read `performance.now()`, which is monotonic and has sub-millisecond resolution, and avoid `Date.now()`, which can jump when the system clock is adjusted.
+
+Two things go wrong with time in shaders, and the layer above avoids both.
+
+**Big numbers.** A uniform is a 32-bit float with about seven significant digits, and time only grows. After an hour, neighbouring float32 values are a quarter of a millisecond apart, which is still fine. After a day and a half they are 16 ms apart, a whole frame at 60 Hz, and an animation driven by seconds-since-start visibly stutters. Multiplying the time in the shader, as in `fract(u_time * 20.0)`, brings that day forward by the same factor. In a fragment shader declared `mediump` there is no need to wait: on mobile GPUs a `mediump` float may have as few as ten bits of precision, and a time uniform stops being smooth within seconds. The fix is to do the wrapping on the CPU, in 64-bit JavaScript numbers, and send only the part the shader needs:
+
+```ts
+phase = (phase + elapsed * params.speed) % 1; // always 0..1
+```
+
+**The wall clock as animation state.** If the shader computed the ripple from `u_time * u_speed`, changing the speed would make the rings jump, because it rescales all the time that has ever passed. Pausing would be worse: on resume, the rings would leap forward by the length of the pause. The layer keeps its own clock instead. Each frame it adds `elapsed × speed` to `phase`. Speed changes then only affect the future, and a pause is simply `speed = 0` with the frame requests stopped.
+
+This is also what makes the animation independent of the frame rate, as the [previous chapter](/tutorial/repaint#animate-by-time-not-by-frame) asked.
+
+### From your own state
+
+Parameters live in plain JavaScript variables and are written to uniforms in `render`. The setter that changes them does **no GL call**. It stores the value and requests a frame:
+
+```ts
+setParams(next) {
+	Object.assign(params, next);
+	map?.triggerRepaint();
+}
+```
+
+This keeps all GL work inside `render`, where the state is known. It also means a slider that fires thirty `input` events between two frames costs thirty assignments and one frame.
+
+## Details that bite
+
+**Look locations up once.** `gl.getUniformLocation(program, 'u_phase')` searches by name. Do it in `onAdd` and keep the result. The smaller demos on this site look locations up inside `render` to stay short; a real layer should not.
+
+**A missing uniform is not an error.** If the shader does not use a uniform, the compiler removes it, `getUniformLocation` returns `null`, and `gl.uniform1f(null, value)` silently does nothing. That is convenient, as the globe chapter will show, and it also hides typos. If a value seems to have no effect, check the name.
+
+**Precision must match across shaders.** A uniform declared in both the vertex and the fragment shader must have the same precision in both, or the program fails to link. Vertex shaders default to `highp` for floats; fragment shaders have no default at all, which is why they start with a `precision` line. The ripple shaders share no uniform, so this does not bite here; the fragment shader declares `precision highp float` for the previous section's reason, to keep `u_phase` precise.
+
+**Uniforms belong to the program.** Their values persist between frames and are not shared between programs. Setting every uniform every frame, as these layers do, is the simple policy and costs almost nothing at this scale.
+
+## When uniforms are not enough
+
+A uniform holds one value per draw call. For one value per object, there are better tools, all available without checks because the context is WebGL 2:
+
+- **Attributes**, when each vertex or instance has its own value. The ripple layer uses `a_center` for this. `gl.vertexAttribDivisor` makes an attribute advance once per instance instead of once per vertex.
+- **Textures**, for lookup tables, colour ramps, or thousands of per-object values.
+- **Uniform buffer objects**, to share a block of uniforms between several programs.
+
+## What to remember
+
+- The matrix comes from `args`, map state from the `map`, time from `performance.now()`, and parameters from your own variables.
+- Setters store and call `triggerRepaint()`. Only `render` talks to GL.
+- Send the shader small numbers: wrap time on the CPU.
+- Keep your own animation clock so that speed changes and pauses are seamless.

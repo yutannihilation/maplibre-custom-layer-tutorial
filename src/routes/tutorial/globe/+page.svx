@@ -1,0 +1,131 @@
+<script lang="ts">
+	import GlobePatchDemo from '#lib/demos/GlobePatchDemo.svelte';
+</script>
+
+# Globe projection
+
+On a globe, the layer from the first chapter breaks. Its vertex shader multiplies a mercator position by a matrix, and no matrix can wrap a flat square around a sphere. This chapter replaces that one line with MapLibre's own projection function, which works for every projection the map can be in, and then deals with what a curved surface asks of your geometry.
+
+## A matrix is not enough
+
+Under the globe projection, MapLibre still keeps all positions in mercator coordinates. The sphere appears at the last possible moment, in the vertex shader, in three steps:
+
+1. mercator `x`, `y` → longitude and latitude as angles;
+2. angles → a point on a unit sphere;
+3. that point → clip space, with an ordinary perspective matrix.
+
+Steps 1 and 2 are trigonometry, not linear algebra. They have to run per vertex, in GLSL. Rather than make every layer reimplement them, MapLibre writes the function once, calls it `projectTile`, and puts it into each of its own shaders. It offers the same text to custom layers.
+
+## Borrowing MapLibre's projection
+
+Two fields of `args` work together.
+
+`args.shaderData` is **source code**:
+
+| Field | Contents |
+| --- | --- |
+| `vertexShaderPrelude` | GLSL that declares `uniform mat4 u_projection_matrix` and defines `vec4 projectTile(vec2)`, plus whatever uniforms and helpers the current projection needs. |
+| `define` | A `#define` line: `#define GLOBE` or `#define PROJECTION_MERCATOR`, for your own `#ifdef`s. |
+| `variantName` | A string that changes whenever the two fields above change. A cache key. |
+
+`args.defaultProjectionData` is the matching **uniform values**:
+
+| Field | Uniform | Used by |
+| --- | --- | --- |
+| `mainMatrix` | `u_projection_matrix` | both variants |
+| `fallbackMatrix` | `u_projection_fallback_matrix` | globe: the flat matrix to blend towards |
+| `tileMercatorCoords` | `u_projection_tile_mercator_coords` | globe: where the input lies in the mercator square |
+| `clippingPlane` | `u_projection_clipping_plane` | globe: the plane through the horizon |
+| `projectionTransition` | `u_projection_transition` | globe: 1 is a full globe, 0 is flat |
+| `tileOrigin` | `u_projection_tile_origin` | globe: a precision aid, all zeros here |
+| `tileOriginPosition` | `u_projection_tile_origin_position` | globe: goes with the one above |
+
+With the default data, `projectTile` takes exactly what the first chapter used: a `vec2` of mercator coordinates in 0..1. The vertex shader becomes:
+
+```glsl
+#version 300 es
+// (the prelude and the define are pasted here)
+
+in vec2 a_pos;
+
+void main() {
+	gl_Position = projectTile(a_pos);
+}
+```
+
+Under mercator, the prelude's `projectTile` is the matrix multiplication you already know. Under globe, it is the three steps above. The layer does not need to know which.
+
+<GlobePatchDemo />
+
+```ts title="globe-patch.ts" src=../../../lib/demos/globe-patch.ts
+```
+
+## Step by step
+
+### 1. Compile per variant, lazily
+
+The prelude is different text under each projection, so there is one program per variant. Which variant is current is only known inside `render`, so the program is compiled on first use and cached in a `Map` keyed by `variantName`.
+
+This means compilation can now fail inside `render`, which the [context chapter](/tutorial/webgl-context#what-you-owe-on-the-way-out) warned about. The shader text you add is the same for both variants, so in practice it either compiles for both or for neither; test both projections once.
+
+MapLibre GL JS 6.22.0 has two variants, `"mercator"` and `"globe"`. Treat the name as opaque: the documentation promises that it changes when the shader code does, not what its values are.
+
+### 2. Fix the attribute locations
+
+Two programs would normally assign their own locations to `a_pos` and `a_uv`, and a vertex array object records locations. The layer passes `{ a_pos: 0, a_uv: 1 }` to the program helper, which calls `gl.bindAttribLocation` before linking. One VAO then serves every variant.
+
+### 3. Set all the uniforms, every frame
+
+The layer looks up all seven uniform locations for each program and sets all seven each frame. Under the mercator variant, six of them do not exist in the shader, their locations are `null`, and setting them does nothing. No branching on the projection is needed.
+
+Do set them all under globe, including the two `tile_origin` ones. The values in `defaultProjectionData` change every frame as the camera moves.
+
+## The projection changes under you
+
+Press "mercator" and "globe" in the demo and watch the read-out under the map. Then, on the globe, zoom in past zoom 12.
+
+The style's `globe` projection is not a globe at every zoom. It is defined as a blend: a true globe (MapLibre calls that projection `vertical-perspective`) up to zoom 11, flat mercator from zoom 12, and an interpolation between them. Measured with a custom layer on 6.22.0:
+
+| Zoom, with projection `globe` | `variantName` | `projectionTransition` |
+| --- | --- | --- |
+| 2 | `globe` | 1.00 |
+| 10.9 | `globe` | 1.00 |
+| 11.5 | `globe` | 0.50 |
+| 12.1 | `mercator` | 0.00 |
+
+So a layer on a "globe" map is drawn with **both** variants during an ordinary zoom gesture, and in between `projectTile` blends the sphere and the plane using `u_projection_transition` and the fallback matrix. This is why uploading every uniform matters, and why a layer should never choose its code path from `map.getProjection()`. The style can say `globe` while the frame is mercator.
+
+A map whose projection is set to `vertical-perspective` directly stays on the `globe` variant at every zoom.
+
+## Straight edges stay straight
+
+Set the mesh to 1 × 1 while on the globe. The rectangle turns into a flat sheet that cuts through the planet.
+
+`projectTile` moves **vertices** onto the sphere. Between vertices, the GPU draws straight lines in screen space. A rectangle with four vertices has four correct corners and nothing in between. MapLibre has the same problem with its own polygons and solves it the same way: it subdivides every fill and line before upload so that no triangle is large enough for the curvature to show.
+
+A custom layer has to do its own subdividing. For a grid, as here, it is a matter of more rows and columns. As a rule of thumb, keep triangle edges under a few degrees of longitude and latitude when zoomed out; at high zoom the surface is nearly flat and coarse geometry is fine.
+
+### What `projectTile` does to `z`
+
+There is a second reason a big triangle misbehaves. To hide whatever is on the far side of the planet, the globe's `projectTile` **overwrites `gl_Position.z`** with the vertex's distance from a plane through the horizon, so that the GPU's clipping removes geometry behind it. This is safe for flat layers because MapLibre gives every 2D layer a fixed depth afterwards. See [The depth buffer](/tutorial/depth).
+
+Two consequences:
+
+- A triangle with one vertex beyond the horizon is cut along a straight line, which looks wrong when the triangle is large. Subdivision fixes this too.
+- The `z` that comes out is useless as depth. For 3D geometry the prelude has another function, `projectTileFor3D(vec2 position, float elevation)`, which keeps the true depth. Under globe its second argument is the elevation **in meters**.
+
+## Precision on a globe
+
+The [previous chapter](/tutorial/mercator#where-float32-runs-out) folded an origin into the matrix. That works because the mercator projection is linear. The globe's is not, so a translation cannot be pushed through it.
+
+With the default projection data, positions under the globe variant are relative to the planet's centre, and precision is float32's: a few meters. For the style's `globe` projection this does not matter, because by zoom 12 the frame is mercator and the origin trick applies. A layer can use it in both variants, as long as it adds the origin back in the shader before calling `projectTile` under globe.
+
+For `vertical-perspective` at street level, MapLibre's own layers get their precision per tile: each tile gets an origin near the camera and the shader computes small offsets from it. Custom layers can take the same route with `args.getProjectionData({ tileID })`, which returns the uniforms for one tile and expects positions in that tile's own 0..8192 coordinates. MapLibre's example [Add a custom layer with tiles to a globe](https://maplibre.org/maplibre-gl-js/docs/examples/add-a-custom-layer-with-tiles-to-a-globe/) shows that path.
+
+## What to remember
+
+- Paste `shaderData.vertexShaderPrelude` and `shaderData.define` into the vertex shader and call `projectTile(a_pos)` instead of multiplying by a matrix. The same layer then works flat and on the globe.
+- Cache programs by `shaderData.variantName`. Fix attribute locations so that one VAO fits all.
+- Upload all seven projection uniforms from `defaultProjectionData` each frame.
+- The variant can change between two frames, with a blend in between. Follow `args`, not `map.getProjection()`.
+- Subdivide large geometry. Use `projectTileFor3D` when depth matters.

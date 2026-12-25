@@ -1,0 +1,114 @@
+<script lang="ts">
+	import PrecisionDemo from '#lib/demos/PrecisionDemo.svelte';
+</script>
+
+# Mercator coordinates
+
+Before a vertex reaches the screen it passes through several coordinate systems, and a custom layer has to hand its vertices over in the right one. On a flat mercator map, which is MapLibre's default, that system is simple. This chapter describes it, and then the one way it bites: 32-bit floats.
+
+## The unit square
+
+MapLibre's working coordinate system for a custom layer is **mercator coordinates**, the Web Mercator plane scaled so that the whole world is one unit wide:
+
+- `x` runs from 0 at 180°W to 1 at 180°E.
+- `y` runs from 0 at about 85.05°N to 1 at about 85.05°S. **It points down**, like screen coordinates and tile rows, not up like latitude.
+- `z` is height above the ground, in the same unit as `x` and `y`.
+
+`MercatorCoordinate` converts to and from it:
+
+```ts
+import { MercatorCoordinate } from 'maplibre-gl';
+
+const sapporo = MercatorCoordinate.fromLngLat({ lng: 141.35, lat: 43.06 });
+// sapporo.x = 0.8926…, sapporo.y = 0.3672…, sapporo.z = 0
+
+// with an altitude of 100 m
+const above = MercatorCoordinate.fromLngLat([141.35, 43.06], 100);
+
+// back again
+const lngLat = sapporo.toLngLat();
+```
+
+Mercator stretches the world more the further you go from the equator, so the length of a meter in these units depends on latitude. `MercatorCoordinate` knows the factor:
+
+```ts
+const meter = sapporo.meterInMercatorCoordinateUnits(); // about 3.4e-8 at 43°N
+const halfSide = 50 * meter; // 50 m on the ground at Sapporo
+```
+
+Use the factor at the place where the object stands. For an object a few kilometres across, one factor for the whole object is fine.
+
+## From there to the screen
+
+`args.defaultProjectionData.mainMatrix` is the matrix that takes mercator coordinates to clip space, the cube from −1 to 1 that WebGL maps to the viewport. One multiplication in the vertex shader does everything: pan, zoom, rotation, pitch and perspective.
+
+```glsl
+gl_Position = u_matrix * vec4(a_pos, 0.0, 1.0);
+```
+
+For orientation, these are the spaces involved. A custom layer only ever touches the first two and the last.
+
+| Space | Range | Where it appears |
+| --- | --- | --- |
+| Longitude and latitude | degrees | your data, the map's API |
+| Mercator coordinates | 0..1, `y` down | your vertices, `MercatorCoordinate` |
+| Tile coordinates | 0..8192 inside one tile | MapLibre's own vertex buffers |
+| World pixels | 0..512 × 2^zoom | `args.modelViewProjectionMatrix` |
+| Clip space | −1..1 | `gl_Position` |
+| Drawing buffer pixels | 0..width, 0..height, `y` up | `gl_FragCoord`, `gl.viewport` |
+
+MapLibre's own layers store vertices per tile, as integers from 0 to 8192, and use one matrix per tile. `mainMatrix` is built the same way, as the matrix of the single tile that covers the world, rescaled so that it accepts 0..1 instead of 0..8192. That is why the next chapter can swap the matrix multiplication for MapLibre's own projection function without changing the vertex data.
+
+`args` also has `modelViewProjectionMatrix` and `projectionMatrix`. They work in world pixels and exist mostly for libraries that bring their own camera, such as three.js. If you are writing shaders by hand, use `mainMatrix`.
+
+### World copies
+
+Zoomed far out, a mercator map repeats the world sideways. MapLibre draws its own layers once per visible copy. **A custom layer is drawn once**, in the copy the map's centre is in. Measured on 6.22.0 at zoom −1.2 on a 600-pixel-wide map, a square at the centre of the world appeared in the middle copy and in neither neighbour.
+
+If the layer has to appear in the copies, draw it once more per copy with `x` shifted by a whole number. In the same measurement, drawing the square three times with a uniform offset of −1, 0 and +1 added to `a_pos.x` put it in all three copies.
+
+## Where float32 runs out
+
+Here is a circle with a radius of 12 meters, at street level in Sapporo. Its 96 vertices are computed in JavaScript, in 64-bit floats, and are correct to a fraction of a millimetre. Switch between the two ways of handing them to the GPU.
+
+<PrecisionDemo />
+
+The staircase is not a bug in the shader. It is what a 32-bit float can express.
+
+A `float` has 24 bits of mantissa. Between 0.5 and 1, where half of the world's `x` coordinates and all of Sapporo's lie, neighbouring float32 values are 2⁻²⁴ ≈ 6 × 10⁻⁸ apart. Multiplied by the roughly 40 000 km of the mercator world's width, that is a grid of **2.4 meters** at the equator. Every vertex is snapped to that grid the moment it is written into a `Float32Array`, and a 12-meter circle has only about ten steps to its name.
+
+At zoom 10 a 2.4-meter error is a few hundredths of a pixel and invisible. Around zoom 15 it reaches a pixel. At zoom 19 it is the staircase above, and when the map moves, vertices jump from one grid point to the next, which shows as jitter.
+
+### The fix: small numbers on the GPU
+
+The absolute position of a vertex is a big number (0.89…) plus a tiny one (the offset within the circle). Float32 has no room for both. So split them:
+
+- Pick an **origin** near the geometry, in float64. Here, the circle's centre.
+- Store each vertex as its **offset from the origin**. The offsets are tiny, around 10⁻⁷, and a float keeps seven significant digits of *them*: sub-millimetre.
+- Put the origin back by folding it into the matrix, **in float64, on the CPU**, before the matrix is converted to float32.
+
+```ts title="matrix.ts" src=../../../lib/demos/matrix.ts
+```
+
+`mainMatrix × translate(origin)` applied to an offset gives exactly what `mainMatrix` applied to `origin + offset` would, but the addition of a big and a small number now happens where 64 bits are available. This is the reason `mainMatrix` arrives as a `Float64Array`: MapLibre's source says it passes full precision so that layers can do further transforms without visible twitching of building-sized objects.
+
+The layer of the demo does both, so that the two can be compared:
+
+```ts title="precision.ts" src=../../../lib/demos/precision.ts
+```
+
+### Beyond one origin
+
+One origin per object works when objects are small and independent: a model, a marker, a building. Two refinements exist for harder cases, and both are beyond what this tutorial builds:
+
+- **Large or tiled data.** If two adjacent pieces each use their own origin, the vertices they share go through different arithmetic and can end up a fraction of a pixel apart, which shows as cracks. The cure is one origin for everything drawn in the frame, typically the map's centre, updated every frame.
+- **Geometry that spans far more than the screen.** Offsets from a single origin become large again. The cure is to split each coordinate into a high and a low float32 and subtract the origin's two halves in the shader.
+
+The [maplibre-warp internals](https://github.com/yutannihilation/maplibre-warp/blob/b7caf5678544fb9fcc2baedbb783919f66d2ed8f/docs/internals.md#33-the-vertex-shader) document works through both for raster tiles.
+
+## What to remember
+
+- Mercator coordinates are the unit square, `y` down. `MercatorCoordinate.fromLngLat` gets you there, and `meterInMercatorCoordinateUnits()` converts lengths.
+- `mainMatrix` takes them to clip space on a mercator map.
+- A custom layer is drawn in one world copy.
+- Float32 resolves the world to 2.4 m. Above zoom 15 or so, upload offsets from a nearby origin and move the origin into the matrix in float64.

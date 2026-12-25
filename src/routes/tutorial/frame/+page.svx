@@ -1,0 +1,102 @@
+<script lang="ts">
+	import FrameDiagram from '#lib/components/FrameDiagram.svelte';
+	import FrameTraceDemo from '#lib/demos/FrameTraceDemo.svelte';
+</script>
+
+# Anatomy of a frame
+
+`render` is a callback, and a callback is only as understandable as its caller. This chapter follows one frame through MapLibre, from the reason it was drawn to the moment it is finished, and marks the two places where your code runs.
+
+## Frames happen on demand
+
+MapLibre does not have a game loop. A map that nobody touches draws **zero** frames per second. A frame is drawn only when something asks for one:
+
+- the camera moves: a drag, a `flyTo`, inertia after a gesture;
+- data arrives: a tile finished loading, a GeoJSON source was updated;
+- the style changes: `setPaintProperty`, `addLayer`, a paint transition in progress;
+- labels are still fading in or out;
+- somebody calls `map.triggerRepaint()`.
+
+All of these end in the same place: `map.triggerRepaint()`, which asks the browser for one `requestAnimationFrame` callback, unless one is already pending. Ten reasons to redraw between two display refreshes still make one frame.
+
+Your layer is not on that list. If its picture depends on something MapLibre cannot know about, such as time, it has to ask for frames itself. That is the subject of [Repainting](/tutorial/repaint).
+
+## One frame, start to finish
+
+<FrameDiagram />
+
+The source for this is short enough to read: `Map._render` in `src/ui/map.ts` does steps 1, 2 and 7, and `Painter.render` in `src/render/painter.ts` does the passes.
+
+### The offscreen pass
+
+Some layers cannot draw straight to the screen. A heatmap first accumulates density in a texture and then colours it; a hillshade first prepares slopes from elevation. MapLibre lets all of those layers do their texture work first, in one pass, so that it binds the canvas once and never has to switch back and forth.
+
+A custom layer takes part in this pass if, and only if, it defines `prerender`. No render target is set up for you there. Whatever framebuffer is bound when `prerender` is called is not yours: usually it is still the canvas, which is cleared as soon as the pass is over. A layer that draws in `prerender` binds its own framebuffer first.
+
+### The opaque pass
+
+This pass exists for speed. MapLibre walks the layers **from the top down** and draws only what is certain to be fully opaque: backgrounds, and fills whose colour and opacity are constants with an alpha of exactly 1 and no pattern. Each of them writes into the depth buffer, at a depth that encodes the layer's position in the stack. Later, pixels of lower layers that would end up hidden fail the depth test and are never shaded.
+
+Custom layers do nothing in this pass. But it has a consequence for them, which the last section of this chapter spells out.
+
+### The translucent pass
+
+Now MapLibre walks the layers **from the bottom up** and draws everything else, blending each layer over what is already there. This is the pass where `render` is called, at the layer's position in the stack.
+
+## Watch it happen
+
+The map below has two custom layers that draw nothing and write down when they are called. `below` sits under the country polygons and `above` on top of all layers; both define `prerender`. Drag the map, or press the button, and read the log of the latest frame.
+
+<FrameTraceDemo />
+
+```ts title="frame-trace.ts" src=../../../lib/demos/frame-trace.ts
+```
+
+Three things to take from the log:
+
+1. **Both `prerender` calls come before both `render` calls.** A layer's `prerender` cannot see anything another layer rendered to the canvas in this frame, because nothing has been yet.
+2. **Within a pass, the order is the layer order.** `below` goes before `above`.
+3. **The frame counter only moves when there is a reason.** Leave the map alone and it stops.
+
+## What is on the canvas when `render` runs
+
+Because the translucent pass goes bottom-up, it is tempting to say: when my `render` is called, the canvas holds the layers below mine. That is nearly true, and the exception matters as soon as a layer reads the canvas or relies on the depth buffer.
+
+By the time of the translucent pass, the opaque pass has already drawn the **opaque parts of every layer, including the ones above yours**. So the canvas holds:
+
+- everything from the layers below, and
+- the fully opaque fills and backgrounds of the layers above.
+
+Your layer still ends up *under* those opaque parts, as it should. For a `"2d"` custom layer, MapLibre enables the depth test against the layer's own depth before calling `render`, so your pixels are rejected exactly where an opaque layer above has already drawn.
+
+:::note[Checked, not assumed]
+This was measured on MapLibre GL JS 6.22.0 with a custom layer that reads back the pixel in the middle of the canvas, on a blue background, with a red square added as a `fill` layer **above** it:
+
+| Layer above | Pixel seen from `render` |
+| --- | --- |
+| `fill-opacity: 1` | red: the opaque pass got there first |
+| `fill-opacity: 0.99` | blue: the fill is drawn later, in the translucent pass |
+| `fill-opacity: 1`, with a `"3d"` layer further down the stack | blue |
+
+The last row is the second rule of the opaque pass: it only covers the layers below the first 3D layer in the style (a `fill-extrusion`, or a custom layer with `renderingMode: "3d"`). From that layer upwards, everything is drawn bottom-up in the translucent pass, opaque or not.
+:::
+
+Two more things end the opaque pass early, according to `Painter.render`. A `fill`, `line` or `raster` layer whose `*-layer-blend` property needs the shader cuts it off at that layer, just as a 3D layer does. And with 3D terrain enabled there is no opaque pass at all: every layer is drawn bottom-up, and the canvas holds exactly the layers below yours.
+
+## After the frame
+
+When the passes are done, MapLibre resets the WebGL state it changed to defaults, fires the map's `render` event and decides what is next. If its own work is unfinished (tiles still loading, labels still fading, a paint transition in progress) it schedules another frame. Otherwise, if the camera is at rest, it fires `idle`.
+
+One detail about `idle` is easy to get wrong. A `triggerRepaint()` call made during the frame is not part of that decision. So `idle` fires after **every** frame in which the map itself has nothing left to do, even if a custom layer has just asked for the next frame. With a layer that animates continuously, `idle` fires after every one of its frames. It means "tiles and labels have settled", not "nothing is moving".
+
+## With 3D terrain
+
+Terrain adds a step. Layers that lie on the ground, such as fills, lines and rasters, are first drawn into textures per terrain tile, and those textures are then draped over the elevation mesh. A custom layer's `render` is still called in the main pass, where it draws over the finished terrain rather than onto it. To have a custom layer draped like a fill, MapLibre 6 has the experimental `renderToTerrainTile` hook, described in the [last chapter](/tutorial/beyond#terrain-hooks).
+
+## What to remember
+
+- No reason, no frame. `map.triggerRepaint()` is how a reason is stated, and many requests collapse into one frame.
+- A frame redraws the **whole map**: offscreen pass, opaque pass (top-down), translucent pass (bottom-up).
+- `prerender` runs in the offscreen pass, before the canvas is cleared. `render` runs in the translucent pass.
+- When `render` runs, the canvas holds the layers below plus the opaque parts of the layers above, unless a 3D layer, a shader-blended layer or terrain has ended the opaque pass.
+- `idle` does not wait for your animation.

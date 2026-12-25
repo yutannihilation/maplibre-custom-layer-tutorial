@@ -1,0 +1,108 @@
+<script lang="ts">
+	import WorkerPointsDemo from '#lib/demos/WorkerPointsDemo.svelte';
+</script>
+
+# Workers
+
+Everything a custom layer does in `render` runs on the main thread, in the middle of a frame, between MapLibre's own layers. A layer that spends 200 ms there freezes the map for 200 ms. The GL calls have to stay on that thread. Almost everything else can leave.
+
+## The dividing line
+
+The map's canvas is an ordinary DOM canvas, and its WebGL context belongs to the main thread. No worker can call `gl.bufferData` on it. So the split is not a design choice, it is given:
+
+| On a worker | On the main thread |
+| --- | --- |
+| fetching and decoding files | `gl.*` calls: uploads and draws |
+| parsing, filtering, reprojecting | reading the map's state |
+| triangulating, building vertex arrays | `map.triggerRepaint()` |
+| simulation, layout, clustering | |
+
+The product of a worker should be **typed arrays that are ready to upload**. If the main thread still has to loop over the result, the wrong part of the work was moved.
+
+## The pattern
+
+Press each button and compare the read-outs. Both run the same function on the same number of particles. From the click until the frame that uploads the result, the page measures the longest gap between two animation frames, which is how long the map could not have responded to a drag.
+
+<WorkerPointsDemo />
+
+Computed on the main thread, the gap is the whole computation. In the worker, it is the cost of handing over the result and uploading it.
+
+Three files make this up. The first is the work itself, with no DOM and no WebGL in it, so that it can run anywhere:
+
+```ts title="points.ts" src=../../../lib/demos/points.ts
+```
+
+The second is the worker, a thin shell around the function:
+
+```ts title="points.worker.ts" src=../../../lib/demos/points.worker.ts
+```
+
+The third is the layer. It never learns where its data came from:
+
+```ts title="worker-points.ts" src=../../../lib/demos/worker-points.ts
+```
+
+And the glue, on the main thread:
+
+```ts
+const worker = new Worker(new URL('./points.worker.ts', import.meta.url), { type: 'module' });
+
+worker.onmessage = (event) => layer.setData(event.data.positions);
+worker.postMessage({ id: 1, count: 1_000_000 });
+```
+
+The `new URL(…, import.meta.url)` form is the one bundlers recognise. Vite and webpack compile the worker file and its imports into a separate script from it.
+
+### The four rules in that code
+
+**1. Transfer, do not copy.** `postMessage(response, [positions.buffer])` moves the buffer to the other thread. Without the second argument the array is copied with the structured clone algorithm, which for 32 MB is a pause of its own, on both threads. After a transfer the sender's array has length 0; that is the price.
+
+**2. Messages carry plain data.** Numbers, strings, plain objects, typed arrays. No functions, no class instances with methods, no `MercatorCoordinate`. Design the message as a small format: here, a request id, a `Float32Array` and a duration.
+
+**3. Park the result, upload in `render`.** `setData` stores the array in `pending` and asks for a frame. The `gl.bufferData` call happens inside the next `render`, where the GL state is known. This is the same store-and-repaint shape as every setter in this tutorial, with a bigger payload.
+
+**4. Expect answers to arrive late, or never.** Results come back in the order the work finishes, and the user may have asked for something else in the meantime. The demo numbers its requests and ignores answers to old ones. A worker that is no longer needed must be ended with `worker.terminate()`, and since [`onRemove` does not run on `map.remove()`](/tutorial/beyond#the-lifecycle-in-full), the code that removes the map has to see to it.
+
+## The upload is main-thread work too
+
+Moving computation off the main thread does not make the upload free. `gl.bufferData` with 32 MB, or `gl.texImage2D` with a large image, blocks while the browser copies the data to the GPU process. A burst of results arriving together, such as twenty tiles that finish decoding within the same few milliseconds, can stall a frame all by itself.
+
+The cure is a budget: upload a bounded amount per frame, keep the rest queued, and request another frame while the queue is not empty.
+
+```ts
+render(gl, args) {
+	let uploaded = 0;
+	while (queue.length > 0 && uploaded < MAX_BYTES_PER_FRAME) {
+		const item = queue.shift()!;
+		upload(gl, item);
+		uploaded += item.byteLength;
+	}
+	if (queue.length > 0) map.triggerRepaint();
+	// …draw what has been uploaded so far
+}
+```
+
+For images there is a second tool. `createImageBitmap(blob)` decodes off the main thread, also inside a worker, and an `ImageBitmap` is transferable. `gl.texImage2D` then takes the bitmap without decoding anything.
+
+## MapLibre's own workers
+
+MapLibre has a worker pool of its own. It is where vector tiles are parsed and turned into vertex buffers, and where GeoJSON is cut into tiles. `setWorkerCount()` sizes it, before the first map is created. By default it has one worker, except on Safari.
+
+There is an experimental door into those workers: `importScriptInWorkers(url)` loads a script into each of them, where it can call `self.addProtocol` to serve tiles from a custom scheme, register a worker-side source, or set the projection handler that [custom CRSs](/tutorial/custom-projection) need for GeoJSON. All of these extend **sources**: they change how MapLibre gets and prepares data for its own layers.
+
+For a custom layer's own computation, use your own worker. It keeps your work from queueing behind tile parsing, and tile parsing from queueing behind your work. It also keeps you on standard web APIs rather than on an interface MapLibre labels as internal and subject to change.
+
+## Rendering in a worker?
+
+A worker can create its own WebGL context on an `OffscreenCanvas`, render there, and send the picture back as an `ImageBitmap` for the layer to upload as a texture. The context is separate from the map's, so no state is shared and no resources are, either.
+
+This is worth it when the *picture* is what is expensive, for instance a simulation that needs hundreds of passes per frame. For ordinary layers it is a detour: the geometry is drawn in one context only to be copied as pixels into another, and it arrives a frame late. Moving the *preparation* to a worker and drawing in `render` is nearly always the better trade.
+
+## What to remember
+
+- GL calls stay on the main thread. Fetching, decoding, parsing and building arrays can all move.
+- A worker's product is typed arrays ready for upload, sent with a transfer list.
+- The layer parks incoming data and uploads it in `render`.
+- Number your requests, ignore stale answers, terminate workers you no longer need.
+- Budget uploads per frame when results arrive in bursts.
+- Use your own worker for layer work; MapLibre's worker hooks are for sources.

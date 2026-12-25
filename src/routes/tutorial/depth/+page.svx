@@ -1,0 +1,88 @@
+<script lang="ts">
+	import DepthDiagram from '#lib/components/DepthDiagram.svelte';
+	import BoxesDemo from '#lib/demos/BoxesDemo.svelte';
+</script>
+
+# The depth buffer
+
+The map's canvas has a depth buffer, and MapLibre is already using it when your layer is called, for something other than what depth buffers are usually for. The `renderingMode` property decides how your layer takes part. This chapter explains MapLibre's scheme first, because the two modes only make sense against it.
+
+## How MapLibre uses depth
+
+A map is mostly flat layers stacked on each other. Their order is the layer order, not a distance from the camera, and painting them bottom-up needs no depth test at all. MapLibre uses the depth buffer anyway, as an **optimisation**: it encodes the layer order *as* depth, so that the opaque pass from the [frame chapter](/tutorial/frame#the-opaque-pass) can draw front to back and let the GPU reject hidden pixels.
+
+The mechanism is `gl.depthRange`. Whatever `z` a vertex shader outputs, `depthRange(d, d)` squashes it to the single value `d`. MapLibre gives every layer its own `d`:
+
+```ts
+// simplified from FrameRenderContext.getDepthModeForSublayer
+const depth = 1 - ((1 + layerIndex) * NUM_SUBLAYERS + n) * DEPTH_EPSILON;
+// NUM_SUBLAYERS is 14 and DEPTH_EPSILON is 1 / 65536 in 6.22.0
+```
+
+Higher layers get smaller, nearer values. With the test set to `LEQUAL`, a pixel of a lower layer fails wherever a higher layer has already written its depth.
+
+Real 3D content, such as extruded buildings, cannot live in slices. It gets the rest of the range and writes true perspective depth into it:
+
+<DepthDiagram />
+
+Two rules follow, and the second one explains a row of the table in [the frame chapter](/tutorial/frame#what-is-on-the-canvas-when-render-runs):
+
+- All 2D slices lie *behind* the whole 3D range. Left to the depth test alone, any 3D pixel would beat any 2D pixel.
+- So once the layer stack reaches its first 3D layer, the slice scheme stops. From that layer upwards the opaque pass is off, and 2D layers are drawn with the depth test **disabled**, painting over whatever is below them, buildings included.
+
+The same cut-off happens at a layer that uses a shader-evaluated `*-layer-blend`, and with 3D terrain enabled it is at the very bottom: every 2D layer, custom ones included, is then drawn without a depth test.
+
+## What `renderingMode` selects
+
+Before each `render` call, MapLibre sets the depth state from the layer's `renderingMode`. The [state probe](/tutorial/webgl-context#the-state-on-entry) two chapters back shows the result live; here it is as a table.
+
+| | `"2d"` (default) | `"3d"` |
+| --- | --- | --- |
+| Depth test | `LEQUAL`, or off above the first 3D or shader-blended layer, and with terrain | `LEQUAL` |
+| Depth writes | off | **on** |
+| Depth range | the layer's own slice, a single value | the shared 3D range, from 0 to just under 1 |
+| Your `gl_Position.z` | only clips; it never reaches the depth buffer | becomes the depth |
+| Effect on other layers | none | counts as a 3D layer: the opaque pass ends here |
+
+In `"2d"` mode the layer behaves like a `fill` or a `line`: it is covered by the layers above and covers the layers below, and its own triangles overdraw each other in the order they are submitted. In `"3d"` mode it behaves like a `fill-extrusion`: what is in front wins, pixel by pixel, against its own geometry and against every other 3D layer.
+
+## See the difference
+
+The orange boxes are a custom layer. The blue buildings are a `fill-extrusion` layer from a GeoJSON source. The two alternate on a small grid, and the custom layer is above the buildings in the layer order. Switch the mode, and rotate the map with a right-button drag (or two fingers).
+
+<BoxesDemo />
+
+In `"2d"` mode two things are wrong. The orange boxes are painted over the blue buildings even where a building stands in front, because the depth test is off for this layer. And each box shows whichever of its own walls was drawn last, so from some angles you look at the inside of the far wall.
+
+In `"3d"` mode both are right, and the layer's code is identical. The only change is the property.
+
+```ts title="boxes.ts" src=../../../lib/demos/boxes.ts
+```
+
+Note what `render` does not do. It does not call `gl.enable(gl.DEPTH_TEST)`, `gl.depthFunc` or `gl.depthMask`, and it must not call `gl.clear(gl.DEPTH_BUFFER_BIT)`, which would erase every other layer's depth.
+
+## Making your depth agree with the map's
+
+Depth testing only works if everyone computes depth the same way. Your boxes and MapLibre's buildings are compared pixel by pixel, so both must go through the same projection.
+
+- **Use `mainMatrix` as it is.** With a 3D position, `u_matrix * vec4(x, y, z, 1.0)` produces the depth MapLibre's own 3D layers would. Its `z` axis is in mercator units and conformal: a box with equal extents in `x`, `y` and `z` is a cube. Convert heights with `meterInMercatorCoordinateUnits()`, as `boxes.ts` does.
+- **Do not build your own camera.** A projection matrix assembled from the map's pitch, bearing and field of view will be slightly different from MapLibre's and the depths will not line up. If a library needs separate matrices, `args.projectionMatrix`, `args.nearZ` and `args.farZ` are there for that.
+- **Mind precision.** The boxes are positioned relative to an origin, with the origin folded into the matrix in float64, exactly as in [Mercator coordinates](/tutorial/mercator#the-fix-small-numbers-on-the-gpu). At building scale this is not optional.
+- **On the globe, use `projectTileFor3D`.** As the [globe chapter](/tutorial/globe#what-projecttile-does-to-z) explained, `projectTile` replaces `z` with a clipping value. `projectTileFor3D(position, elevationInMeters)` keeps real depth.
+
+## Things the modes do not solve
+
+**Transparency.** A depth buffer has no notion of "partly in front". A translucent 3D object writes depth like an opaque one and then hides what is drawn behind it later. Either draw translucent geometry sorted back to front, or accept the artefacts, or render it without depth writes (`gl.depthMask(false)`, which is tracked state and needs no restoring).
+
+**A 2D layer that needs depth for itself.** Suppose the layer is conceptually flat, sits between two map layers, but draws overlapping 3D shapes that must hide each other. `"3d"` mode would make it interact with buildings; `"2d"` mode gives it no depth writes. MapLibre's documentation gives the answer: render into an offscreen framebuffer with its own depth attachment in `prerender`, and draw the result as a flat image in `render`. The [next chapter](/tutorial/reading-other-layers#effects-on-your-own-drawing) has the skeleton of that technique.
+
+**Layer order among 3D layers.** Between two 3D layers, the depth test decides, not the order in the style. A custom 3D layer placed below a `fill-extrusion` layer still shows in front of buildings that are behind it.
+
+**The stencil buffer.** The stencil test is off on entry to `render`, and it is best left alone on the canvas. MapLibre keeps tile clipping masks in the stencil buffer and reuses them across consecutive layers of the same source. Writing your own values there can clip the layers drawn after yours. If you need a stencil, use your own framebuffer.
+
+## What to remember
+
+- MapLibre gives each 2D layer one fixed depth, and 3D layers the real depth range in front of all of them.
+- `renderingMode: "2d"`: no depth writes, your `z` never reaches the depth buffer, the layer stacks like a flat layer.
+- `renderingMode: "3d"`: depth test and writes are on, your `z` is the depth, and the layer shares the depth buffer with buildings and other 3D layers.
+- Never enable, configure or clear depth yourself. Do use MapLibre's matrix, so that your depths are comparable.

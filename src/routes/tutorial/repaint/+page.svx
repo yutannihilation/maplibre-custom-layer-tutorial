@@ -1,0 +1,93 @@
+<script lang="ts">
+	import RepaintDemo from '#lib/demos/RepaintDemo.svelte';
+</script>
+
+# Repainting, and not repainting
+
+MapLibre draws a frame when it has a reason to, and your layer's reasons are not among the ones it knows. This chapter is about the one method that states a reason, `map.triggerRepaint()`, and about the more important skill of not calling it.
+
+## The picture is stale until you say so
+
+After a frame is shown, the canvas keeps showing it. Nothing has to be redrawn to keep a still picture on screen. MapLibre redraws when the camera, the data or the style changes, as the [previous chapter](/tutorial/frame#frames-happen-on-demand) listed, and your `render` gets called as part of those frames for free.
+
+But a custom layer's picture often depends on things outside that list:
+
+- the time, for anything animated;
+- data the layer loaded itself;
+- parameters set through the layer's own methods;
+- the pointer position, a slider, a WebSocket message.
+
+When one of those changes, the canvas is out of date and only you know it. The way to say so is:
+
+```ts
+map.triggerRepaint();
+```
+
+It requests **one** frame. It is cheap to call and safe to call often: if a frame is already pending, it does nothing. It returns immediately, and the frame happens at the browser's next animation frame.
+
+## Three ways to ask
+
+The radar sweep below is drawn from the clock: its angle is `performance.now()` divided by four seconds. Whether it *moves* depends entirely on how often `render` is called. Choose what the layer does at the end of each `render`, and watch the counter.
+
+<RepaintDemo />
+
+- **Never ask.** The hand is frozen. Now drag the map: it jumps forward, because the drag causes frames and each of them reads the clock. The layer is being redrawn only when MapLibre has a reason of its own. For a layer whose picture depends on nothing but the camera, this is the correct and complete strategy.
+- **Every frame.** `render` ends with `map.triggerRepaint()`, so each frame requests the next. The count is your display's refresh rate: 60, or 120 on many laptops and phones.
+- **10 fps timer.** `render` starts a 100 ms timer that requests the next frame. The sweep is visibly choppier, and the map is drawn a sixth as often on a 60 Hz display.
+
+```ts title="repaint.ts" src=../../../lib/demos/repaint.ts
+```
+
+The layer leans on one small helper, which every animated demo on this site shares:
+
+```ts title="on-screen.ts" src=../../../lib/demos/on-screen.ts
+```
+
+## What a frame costs
+
+The reason to care is that **a frame is never just your layer**. As the [frame chapter](/tutorial/frame) showed, MapLibre clears the canvas and draws every layer again: every tile of the basemap, every label, every building. There is no partial redraw. A layer that animates continuously makes the whole map animate continuously.
+
+MapLibre does keep such frames lean. Tiles are not reloaded, and label placement is skipped when its inputs did not change, so a repaint caused by a custom layer costs a single frame and no follow-up frames. But the GPU still fills every pixel, at the display's full rate, for as long as the loop runs. On a phone, that is the difference between a map that sips power and one that warms the hand.
+
+## Asking less
+
+In rough order of how much they save:
+
+**1. Do not animate what is not changing.** The most common mistake is a `triggerRepaint()` at the end of `render` that was added while debugging and never removed. If the layer's picture changes only when its data changes, request a frame in the method that changes the data and nowhere else. Every setter in this tutorial does exactly that:
+
+```ts
+setOpacity(next) {
+	opacity = next;
+	map.triggerRepaint(); // the picture depends on opacity, so a change needs a frame
+}
+```
+
+**2. Stop when the animation is over.** A transition that lasts 300 ms should request frames for 300 ms. Have `render` compute its progress and call `triggerRepaint()` only while it is below 1.
+
+**3. Stop when nobody is looking.** The browser already pauses `requestAnimationFrame` in a background tab, and MapLibre's frames stop with it. It does not pause for a map that is scrolled out of view, hidden behind a dialog, or inside a closed panel. The radar layer above watches for the first case with an `IntersectionObserver` on the map's container, in `on-screen.ts`: while the map is off screen, `render` does not ask for another frame, and when the map comes back the observer asks for one to restart the loop. Scroll this page until the map is gone and back again: the total barely moves.
+
+**4. Lower the rate.** A weather radar, a slowly drifting cloud layer or a pulsing marker reads perfectly well at 10 or 15 frames per second. Request the next frame from a timer, as the third mode of the demo does. Keep at most one timer pending, and clear it in `onRemove`.
+
+**5. Respect the user.** `matchMedia('(prefers-reduced-motion: reduce)')` tells you when someone has asked their system for less animation. Treat it as "never ask".
+
+## Things that look like alternatives
+
+**Your own `requestAnimationFrame` loop.** It is fine for the loop to call `map.triggerRepaint()`, though the layer can do that itself. It is not fine for the loop to call your drawing code. Drawing belongs inside `render`: outside it, the canvas has no defined contents (MapLibre clears it at the start of each frame, and the browser may discard it after presenting) and the GL state is whatever MapLibre left.
+
+**`map.repaint = true`.** This makes the map redraw continuously without anyone asking. It is a debugging switch for measuring performance, and it is the opposite of everything on this page.
+
+**`map.redraw()`.** It renders a frame synchronously, now, instead of at the next animation frame. That is useful right before reading the canvas for a screenshot or in a test. In an animation it only gets you frames the display will never show.
+
+**Waiting for `idle`.** As noted in the [frame chapter](/tutorial/frame#after-the-frame), `idle` fires after each frame in which the map itself is settled, even while a layer keeps requesting frames. It cannot tell you that your animation has finished.
+
+## Animate by time, not by frame
+
+With a frame rate that can be 120, 60, 10 or zero, an animation must not advance by a fixed step per `render` call. Compute the state from the clock, as the radar does, or advance it by the time that actually passed since the last frame. The next chapter builds a layer that way.
+
+## What to remember
+
+- `map.triggerRepaint()` requests one frame and coalesces. Call it when your layer's picture changed for a reason MapLibre cannot see.
+- A frame redraws the entire map. Continuous animation is a cost paid by every layer.
+- Ask in setters, not in `render`, unless the layer is truly animating.
+- Stop at the end of an animation, stop while off screen, consider a lower rate, respect reduced motion.
+- Draw only inside `render`.

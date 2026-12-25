@@ -1,0 +1,214 @@
+@import 'tailwindcss';
+@plugin '@tailwindcss/typography';
+@import '@twinkleplop/theme-github';
+
+/* The page follows the reader's colour scheme: app.html sets `.dark` on <html>. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+	--font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--font-mono: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, monospace;
+	--color-accent: oklch(0.55 0.15 250);
+	--color-accent-soft: oklch(0.95 0.03 250);
+}
+
+html {
+	scroll-behavior: smooth;
+	scroll-padding-top: 5rem;
+}
+
+/* Prose --------------------------------------------------------------- */
+
+.prose {
+	--tw-prose-links: var(--color-accent);
+	max-width: 46rem;
+}
+
+.dark .prose {
+	--tw-prose-invert-links: oklch(0.78 0.12 250);
+}
+
+/* Headings are links to themselves (plugin-anchors); keep them looking like headings. */
+.prose :is(h1, h2, h3, h4) > a {
+	color: inherit;
+	font-weight: inherit;
+	text-decoration: none;
+}
+
+.prose :is(h2, h3, h4) > a:hover::after {
+	content: ' #';
+	color: var(--color-accent);
+}
+
+.prose :not(pre) > code {
+	font-weight: 500;
+	padding: 0.1em 0.3em;
+	border-radius: 0.3em;
+	background: color-mix(in oklab, currentColor 8%, transparent);
+}
+
+.prose :not(pre) > code::before,
+.prose :not(pre) > code::after {
+	content: none;
+}
+
+.prose table {
+	display: block;
+	overflow-x: auto;
+}
+
+/* Code blocks (plugin-code-blocks) ------------------------------------- */
+
+.code-block {
+	--code-block-radius: 0.5rem;
+	margin-block: 1.5rem;
+	font-size: 0.8125rem;
+}
+
+.prose .code-block pre {
+	margin: 0;
+	max-height: 34rem;
+	overflow: auto;
+	border: 1px solid color-mix(in oklab, currentColor 14%, transparent);
+	background: var(--twp-background);
+	color: var(--twp-identifier);
+	line-height: 1.6;
+	tab-size: 2;
+}
+
+.code-block-title {
+	font-family: var(--font-mono);
+	font-size: 0.75rem;
+	opacity: 0.75;
+	padding-bottom: 0.35rem;
+}
+
+/* Demos ---------------------------------------------------------------- */
+
+.demo {
+	margin-block: 1.75rem;
+	border: 1px solid color-mix(in oklab, currentColor 16%, transparent);
+	border-radius: 0.75rem;
+	overflow: hidden;
+	background: color-mix(in oklab, currentColor 3%, transparent);
+}
+
+.demo-map {
+	width: 100%;
+}
+
+.demo-error {
+	display: grid;
+	place-items: center;
+	padding: 1rem;
+	text-align: center;
+}
+
+.demo-notice {
+	padding: 0.5rem 1rem;
+	font-size: 0.875rem;
+	color: var(--color-red-700);
+	background: var(--color-red-50);
+}
+
+.dark .demo-notice {
+	color: var(--color-red-200);
+	background: color-mix(in oklab, var(--color-red-900) 40%, transparent);
+}
+
+.demo-controls {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem 0.75rem;
+	padding: 0.75rem 1rem;
+	font-size: 0.875rem;
+	border-top: 1px solid color-mix(in oklab, currentColor 16%, transparent);
+}
+
+.demo-controls button {
+	padding: 0.3rem 0.75rem;
+	border-radius: 0.4rem;
+	border: 1px solid color-mix(in oklab, currentColor 25%, transparent);
+	background: Canvas;
+	font-weight: 500;
+	cursor: pointer;
+}
+
+.demo-controls button:hover {
+	border-color: var(--color-accent);
+}
+
+.demo-controls button[aria-pressed='true'] {
+	border-color: var(--color-accent);
+	background: var(--color-accent);
+	color: white;
+}
+
+.demo-controls label {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4rem;
+}
+
+.demo-controls select {
+	padding: 0.25rem 0.5rem;
+	border-radius: 0.4rem;
+	border: 1px solid color-mix(in oklab, currentColor 25%, transparent);
+	background: Canvas;
+}
+
+.demo-readout {
+	font-family: var(--font-mono);
+	font-size: 0.8125rem;
+	font-variant-numeric: tabular-nums;
+}
+
+.demo-log {
+	flex-basis: 100%;
+	margin: 0;
+	padding: 0.6rem 0.75rem;
+	border-radius: 0.4rem;
+	background: color-mix(in oklab, currentColor 7%, transparent);
+	font-family: var(--font-mono);
+	font-size: 0.78rem;
+	line-height: 1.55;
+	white-space: pre-wrap;
+	overflow-x: auto;
+}
+
+.demo-table {
+	flex-basis: 100%;
+	border-collapse: collapse;
+	font-family: var(--font-mono);
+	font-size: 0.78rem;
+}
+
+.demo-table :is(th, td) {
+	text-align: left;
+	padding: 0.2rem 0.75rem 0.2rem 0;
+	border-bottom: 1px solid color-mix(in oklab, currentColor 10%, transparent);
+	font-weight: 400;
+}
+
+.demo-table th {
+	opacity: 0.7;
+}
+
+/* Diagrams -------------------------------------------------------------- */
+
+.diagram {
+	margin-block: 1.75rem;
+}
+
+.diagram svg {
+	display: block;
+	width: 100%;
+	height: auto;
+}
+
+.diagram figcaption {
+	margin-top: 0.5rem;
+	font-size: 0.8125rem;
+	opacity: 0.75;
+}
