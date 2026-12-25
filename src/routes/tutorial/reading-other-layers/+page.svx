@@ -1,6 +1,8 @@
 <script lang="ts">
 	import LensDemo from '#lib/demos/LensDemo.svelte';
 	import GroupOpacityDemo from '#lib/demos/GroupOpacityDemo.svelte';
+	import CanvasCopyDiagram from '#lib/diagrams/CanvasCopyDiagram.svelte';
+	import GroupOpacityDiagram from '#lib/diagrams/GroupOpacityDiagram.svelte';
 </script>
 
 # Reading other layers, and effects
@@ -38,6 +40,8 @@ The steps in `render`:
 2. `copyTexSubImage2D` copies from the bound framebuffer, the canvas, into it.
 3. Draw one screen-covering triangle. The fragment shader fetches the copy at its own pixel (`gl_FragCoord`), or at its neighbours for the edge and pixelate effects, and writes the result with alpha 1 so that it replaces what is there.
 
+<CanvasCopyDiagram />
+
 The pointer is a new kind of input for this tutorial: one MapLibre knows nothing about. The component listens to the map's `mousemove` and calls the layer's `setCenter`, which stores the point and requests a frame, as every setter since [Repainting](/tutorial/repaint) has.
 
 ### What exactly is in the copy
@@ -68,6 +72,8 @@ Before writing a post-processing layer, check whether the style already has the 
 The other half of "effects" is post-processing what the layer itself draws. This is what `prerender` is for: draw into a texture first, then put the texture on the canvas in `render` through whatever shader you like.
 
 The classic case is **group opacity**. Three overlapping discs at 50 % opacity look like stained glass if each is blended on its own, because the overlaps are blended twice. To fade them as one shape, draw them opaque into a texture, then fade the texture.
+
+<GroupOpacityDiagram />
 
 <GroupOpacityDemo />
 

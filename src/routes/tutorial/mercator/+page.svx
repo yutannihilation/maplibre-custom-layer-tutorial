@@ -1,5 +1,8 @@
 <script lang="ts">
 	import PrecisionDemo from '#lib/demos/PrecisionDemo.svelte';
+	import MercatorSquareDiagram from '#lib/diagrams/MercatorSquareDiagram.svelte';
+	import CoordinateSpacesDiagram from '#lib/diagrams/CoordinateSpacesDiagram.svelte';
+	import PrecisionGridDiagram from '#lib/diagrams/PrecisionGridDiagram.svelte';
 </script>
 
 # Mercator coordinates
@@ -13,6 +16,8 @@ MapLibre's working coordinate system for a custom layer is **mercator coordinate
 - `x` runs from 0 at 180°W to 1 at 180°E.
 - `y` runs from 0 at about 85.05°N to 1 at about 85.05°S. **It points down**, like screen coordinates and tile rows, not up like latitude.
 - `z` is height above the ground, in the same unit as `x` and `y`.
+
+<MercatorSquareDiagram />
 
 `MercatorCoordinate` converts to and from it:
 
@@ -57,6 +62,8 @@ For orientation, these are the spaces involved. A custom layer only ever touches
 | Clip space | −1..1 | `gl_Position` |
 | Drawing buffer pixels | 0..width, 0..height, `y` up | `gl_FragCoord`, `gl.viewport` |
 
+<CoordinateSpacesDiagram />
+
 MapLibre's own layers store vertices per tile, as integers from 0 to 8192, and use one matrix per tile. `mainMatrix` is built the same way, as the matrix of the single tile that covers the world, rescaled so that it accepts 0..1 instead of 0..8192. That is why the next chapter can swap the matrix multiplication for MapLibre's own projection function without changing the vertex data.
 
 `args` also has `modelViewProjectionMatrix` and `projectionMatrix`. They work in world pixels and exist mostly for libraries that bring their own camera, such as three.js. If you are writing shaders by hand, use `mainMatrix`.
@@ -76,6 +83,8 @@ Here is a circle with a radius of 12 meters, at street level in Sapporo. Its 96 
 The staircase is not a bug in the shader. It is what a 32-bit float can express.
 
 A `float` has 24 bits of mantissa. Between 0.5 and 1, where half of the world's `x` coordinates and all of Sapporo's lie, neighbouring float32 values are 2⁻²⁴ ≈ 6 × 10⁻⁸ apart. Multiplied by the roughly 40 000 km of the mercator world's width, that is a grid of **2.4 meters** at the equator. Every vertex is snapped to that grid the moment it is written into a `Float32Array`, and a 12-meter circle has only about ten steps to its name.
+
+<PrecisionGridDiagram />
 
 At zoom 10 a 2.4-meter error is a few hundredths of a pixel and invisible. Around zoom 15 it reaches a pixel. At zoom 19 it is the staircase above, and when the map moves, vertices jump from one grid point to the next, which shows as jitter.
 

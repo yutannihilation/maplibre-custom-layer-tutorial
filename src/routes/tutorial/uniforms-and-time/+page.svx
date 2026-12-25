@@ -1,5 +1,6 @@
 <script lang="ts">
 	import RipplesDemo from '#lib/demos/RipplesDemo.svelte';
+	import UniformSourcesDiagram from '#lib/diagrams/UniformSourcesDiagram.svelte';
 </script>
 
 # Uniforms and time
@@ -21,6 +22,8 @@ Every control changes a uniform, and none of them touches the vertex data.
 | `u_radius` | the map's state, through `map.getZoom()` | with the zoom, in "fixed on screen" mode |
 | `u_phase` | the clock | every frame, while animating |
 | `u_rings`, `u_color` | your own parameters | when the user moves a control |
+
+<UniformSourcesDiagram />
 
 ### From MapLibre: `args`
 

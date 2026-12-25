@@ -2,6 +2,9 @@
 	import ContextInfoDemo from '#lib/demos/ContextInfoDemo.svelte';
 	import StateProbeDemo from '#lib/demos/StateProbeDemo.svelte';
 	import PremultipliedDemo from '#lib/demos/PremultipliedDemo.svelte';
+	import SharedContextDiagram from '#lib/diagrams/SharedContextDiagram.svelte';
+	import BracketDiagram from '#lib/diagrams/BracketDiagram.svelte';
+	import CanvasContextDiagram from '#lib/diagrams/CanvasContextDiagram.svelte';
 </script>
 
 # The WebGL context you are handed
@@ -11,6 +14,8 @@ The `gl` that arrives in `onAdd`, `prerender` and `render` is not a context made
 ## One canvas, one context
 
 A WebGL context is the browser's handle to a GPU drawing surface plus a large piece of mutable state: which program is active, which buffers and textures are bound, how blending works, and so on. Every `gl.something()` call either changes that state or draws using it.
+
+<SharedContextDiagram />
 
 A map has one `<canvas>`, and a canvas has one context. MapLibre creates it when the map is constructed:
 
@@ -57,6 +62,8 @@ context.setDirty();                 // "I no longer know anything"
 painter.setBaseState();
 context.bindFramebuffer.set(null);  // the canvas again
 ```
+
+<BracketDiagram />
 
 **Before** the call, MapLibre puts a handful of things into a known state. **After** it, `setDirty()` marks every cached value as unknown, so that MapLibre sets each one again the next time it needs it.
 
@@ -129,6 +136,8 @@ The same rule applies to textures. An image uploaded with `texImage2D` keeps str
 ## Why there is no WebGPU context
 
 The short answer is in the first table of this chapter: `canvas.getContext('webgpu')` on the map's canvas returns `null`. A canvas is bound for life to the first kind of context it was asked for, and MapLibre asked for `webgl2`. There is no second context to hand to a layer, and no way for a WebGPU device to draw into a WebGL canvas.
+
+<CanvasContextDiagram />
 
 The longer answer is that the renderer itself is WebGL 2 only, today. As of 6.22.0:
 

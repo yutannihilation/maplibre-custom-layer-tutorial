@@ -1,5 +1,6 @@
 <script lang="ts">
 	import WorkerPointsDemo from '#lib/demos/WorkerPointsDemo.svelte';
+	import WorkerLanesDiagram from '#lib/diagrams/WorkerLanesDiagram.svelte';
 </script>
 
 # Workers
@@ -26,6 +27,8 @@ Press each button and compare the read-outs. Both run the same function on the s
 <WorkerPointsDemo />
 
 Computed on the main thread, the gap is the whole computation. In the worker, it is the cost of handing over the result and uploading it.
+
+<WorkerLanesDiagram />
 
 Three files make this up. The first is the work itself, with no DOM and no WebGL in it, so that it can run anywhere:
 

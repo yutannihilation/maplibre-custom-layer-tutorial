@@ -1,5 +1,7 @@
 <script lang="ts">
 	import HelloTriangleDemo from '#lib/demos/HelloTriangleDemo.svelte';
+	import LayerStackDiagram from '#lib/diagrams/LayerStackDiagram.svelte';
+	import LifecycleDiagram from '#lib/diagrams/LifecycleDiagram.svelte';
 </script>
 
 # Your first custom layer
@@ -43,7 +45,13 @@ map.on('load', () => {
 });
 ```
 
+<LayerStackDiagram />
+
 ## Step by step
+
+MapLibre calls a layer's hooks at different moments. The layer above has three of them; `prerender`, drawn dashed, is the optional fourth:
+
+<LifecycleDiagram />
 
 ### 1. `onAdd`: create what lives on the GPU
 
