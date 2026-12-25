@@ -1,5 +1,7 @@
 <script lang="ts">
 	import GlIconDemo from '#lib/demos/GlIconDemo.svelte';
+	import IconAtlasDiagram from '#lib/diagrams/IconAtlasDiagram.svelte';
+	import ContextLossDiagram from '#lib/diagrams/ContextLossDiagram.svelte';
 </script>
 
 # Beyond `render()`
@@ -28,6 +30,8 @@ map.addLayer({
 ```
 
 What makes this different from a custom layer is the division of labour. You paint 64 × 64 pixels. **MapLibre does everything else**: it places the icon at every feature of the source, handles collisions with labels, rotates and tilts it with the map, wraps it around the globe, follows the terrain. None of the coordinate chapters apply.
+
+<IconAtlasDiagram />
 
 The contract is the one from [The WebGL context](/tutorial/webgl-context), which is why it fits here:
 
@@ -89,6 +93,8 @@ map.on('webglcontextrestored', () => {
 	});
 });
 ```
+
+<ContextLossDiagram />
 
 The wait matters. Measured on 6.22.0, calling `map.addLayer()` directly in the `webglcontextrestored` listener throws *"Style is not done loading."*, and with the `style.load` wait the layer comes back. To test your own handling, `gl.getExtension('WEBGL_lose_context')` has `loseContext()` and `restoreContext()`.
 

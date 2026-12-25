@@ -1,6 +1,7 @@
 <script lang="ts">
 	import DepthDiagram from '#lib/components/DepthDiagram.svelte';
 	import BoxesDemo from '#lib/demos/BoxesDemo.svelte';
+	import DepthCutoffDiagram from '#lib/diagrams/DepthCutoffDiagram.svelte';
 </script>
 
 # The depth buffer
@@ -29,6 +30,8 @@ Two rules follow, and the second one explains a row of the table in [the frame c
 
 - All 2D slices lie *behind* the whole 3D range. Left to the depth test alone, any 3D pixel would beat any 2D pixel.
 - So once the layer stack reaches its first 3D layer, the slice scheme stops. From that layer upwards the opaque pass is off, and 2D layers are drawn with the depth test **disabled**, painting over whatever is below them, buildings included.
+
+<DepthCutoffDiagram />
 
 The same cut-off happens at a layer that uses a shader-evaluated `*-layer-blend`, and with 3D terrain enabled it is at the very bottom: every 2D layer, custom ones included, is then drawn without a depth test.
 

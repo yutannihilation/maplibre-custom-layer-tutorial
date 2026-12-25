@@ -1,5 +1,7 @@
 <script lang="ts">
 	import FrameDiagram from '#lib/components/FrameDiagram.svelte';
+	import CoalescingDiagram from '#lib/diagrams/CoalescingDiagram.svelte';
+	import PassOrderDiagram from '#lib/diagrams/PassOrderDiagram.svelte';
 	import FrameTraceDemo from '#lib/demos/FrameTraceDemo.svelte';
 </script>
 
@@ -18,6 +20,8 @@ MapLibre does not have a game loop. A map that nobody touches draws **zero** fra
 - somebody calls `map.triggerRepaint()`.
 
 All of these end in the same place: `map.triggerRepaint()`, which asks the browser for one `requestAnimationFrame` callback, unless one is already pending. Ten reasons to redraw between two display refreshes still make one frame.
+
+<CoalescingDiagram />
 
 Your layer is not on that list. If its picture depends on something MapLibre cannot know about, such as time, it has to ask for frames itself. That is the subject of [Repainting](/tutorial/repaint).
 
@@ -66,6 +70,8 @@ By the time of the translucent pass, the opaque pass has already drawn the **opa
 
 - everything from the layers below, and
 - the fully opaque fills and backgrounds of the layers above.
+
+<PassOrderDiagram />
 
 Your layer still ends up *under* those opaque parts, as it should. For a `"2d"` custom layer, MapLibre enables the depth test against the layer's own depth before calling `render`, so your pixels are rejected exactly where an opaque layer above has already drawn.
 

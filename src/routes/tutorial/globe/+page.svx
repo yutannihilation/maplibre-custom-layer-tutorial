@@ -1,5 +1,8 @@
 <script lang="ts">
 	import GlobePatchDemo from '#lib/demos/GlobePatchDemo.svelte';
+	import ProjectTileDiagram from '#lib/diagrams/ProjectTileDiagram.svelte';
+	import GlobeTransitionDiagram from '#lib/diagrams/GlobeTransitionDiagram.svelte';
+	import SubdivisionDiagram from '#lib/diagrams/SubdivisionDiagram.svelte';
 </script>
 
 # Globe projection
@@ -55,6 +58,8 @@ void main() {
 
 Under mercator, the prelude's `projectTile` is the matrix multiplication you already know. Under globe, it is the three steps above. The layer does not need to know which.
 
+<ProjectTileDiagram />
+
 <GlobePatchDemo />
 
 ```ts title="globe-patch.ts" src=../../../lib/demos/globe-patch.ts
@@ -93,6 +98,8 @@ The style's `globe` projection is not a globe at every zoom. It is defined as a 
 | 11.5 | `globe` | 0.50 |
 | 12.1 | `mercator` | 0.00 |
 
+<GlobeTransitionDiagram />
+
 So a layer on a "globe" map is drawn with **both** variants during an ordinary zoom gesture, and in between `projectTile` blends the sphere and the plane using `u_projection_transition` and the fallback matrix. This is why uploading every uniform matters, and why a layer should never choose its code path from `map.getProjection()`. The style can say `globe` while the frame is mercator.
 
 A map whose projection is set to `vertical-perspective` directly stays on the `globe` variant at every zoom.
@@ -102,6 +109,8 @@ A map whose projection is set to `vertical-perspective` directly stays on the `g
 Set the mesh to 1 × 1 while on the globe. The rectangle turns into a flat sheet that cuts through the planet.
 
 `projectTile` moves **vertices** onto the sphere. Between vertices, the GPU draws straight lines in screen space. A rectangle with four vertices has four correct corners and nothing in between. MapLibre has the same problem with its own polygons and solves it the same way: it subdivides every fill and line before upload so that no triangle is large enough for the curvature to show.
+
+<SubdivisionDiagram />
 
 A custom layer has to do its own subdividing. For a grid, as here, it is a matter of more rows and columns. As a rule of thumb, keep triangle edges under a few degrees of longitude and latitude when zoomed out; at high zoom the surface is nearly flat and coarse geometry is fine.
 

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import CustomCrsDemo from '#lib/demos/CustomCrsDemo.svelte';
+	import CrsWorldDiagram from '#lib/diagrams/CrsWorldDiagram.svelte';
 </script>
 
 # Custom projections
@@ -61,7 +62,9 @@ function toWorld(crs: CRS, lngLat: [number, number]): [number, number] {
 }
 ```
 
-That function is the whole difference.
+That function is the whole difference. Drawn for the projection of the demo below:
+
+<CrsWorldDiagram />
 
 ## A map in plate carrée
 

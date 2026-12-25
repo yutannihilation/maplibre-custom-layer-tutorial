@@ -1,5 +1,6 @@
 <script lang="ts">
 	import RepaintDemo from '#lib/demos/RepaintDemo.svelte';
+	import RepaintModesDiagram from '#lib/diagrams/RepaintModesDiagram.svelte';
 </script>
 
 # Repainting, and not repainting
@@ -34,6 +35,10 @@ The radar sweep below is drawn from the clock: its angle is `performance.now()` 
 - **Never ask.** The hand is frozen. Now drag the map: it jumps forward, because the drag causes frames and each of them reads the clock. The layer is being redrawn only when MapLibre has a reason of its own. For a layer whose picture depends on nothing but the camera, this is the correct and complete strategy.
 - **Every frame.** `render` ends with `map.triggerRepaint()`, so each frame requests the next. The count is your display's refresh rate: 60, or 120 on many laptops and phones.
 - **10 fps timer.** `render` starts a 100 ms timer that requests the next frame. The sweep is visibly choppier, and the map is drawn a sixth as often on a 60 Hz display.
+
+Side by side, on a 60 Hz display:
+
+<RepaintModesDiagram />
 
 ```ts title="repaint.ts" src=../../../lib/demos/repaint.ts
 ```
