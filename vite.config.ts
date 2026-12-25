@@ -5,9 +5,9 @@ import { mdsvex } from 'mdsvex';
 import tailwindcss from '@tailwindcss/vite';
 import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
-import { defineConfig, lazyPlugins } from 'vite-plus';
+import { defineConfig, lazyPlugins, loadEnv } from 'vite-plus';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
 	// The style the code was written in. `svelte` turns on formatting of .svelte files.
 	fmt: { useTabs: true, singleQuote: true, trailingComma: 'none', printWidth: 100, svelte: true },
 	lint: {
@@ -32,7 +32,9 @@ export default defineConfig({
 				runes: ({ filename }) =>
 					filename.split(/[/\\]/).includes('node_modules') ? undefined : true
 			},
-			adapter: adapter()
+			adapter: adapter(),
+			// GitHub Pages serves the site from /<repository name>; the deploy workflow sets this
+			paths: { base: loadEnv(mode, '.', 'BASE_PATH').BASE_PATH as `/${string}` | undefined }
 		})
 	])
-});
+}));
